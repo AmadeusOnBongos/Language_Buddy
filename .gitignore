@@ -211,6 +211,7 @@ bot.log
 
 # Runtime data
 chat_id.txt
+data/
 
 # Ruff stuff:
 .ruff_cache/

@@ -1,7 +1,7 @@
 # Language_Buddy — Project Timeline & Plan
 
-Last updated: 2026-11-07
-Branch: `main` · Working tree: clean · Last commit: `aff2e2f Cleanup`
+Last updated: 2026-11-14
+Branch: `main` · Working tree: Phase 2A uncommitted · Last commit: `8f28d3f project timeline`
 
 This file is the **self-contained project memory**. If you are returning after
 months, read this first, then `AGENTS.md` (fast architecture reference) and
@@ -34,11 +34,13 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
 
 ## 2. Where we are right now (snapshot)
 
-- **Phase 0 and Phase 1 are complete and committed.** The bot runs locally in
-  polling mode, the scheduler fires, RAG works.
-- **Deployment has NOT happened.** No Docker, no domain, no HTTPS, no VPS yet.
-- **Analytics has NOT started.** Design is agreed (see §7), nothing implemented.
-- **One manual test is still outstanding** — see §9 "Outstanding verification".
+- **Phase 0, Phase 1 and Phase 2A are complete.** The bot runs locally in
+  polling mode, the scheduler fires, RAG works, and every exchange is captured
+  in Postgres (uncommitted as of this update).
+- **Deployment has NOT happened.** No bot image, domain, HTTPS or VPS yet.
+  A local `db` compose service exists.
+- **Dashboard has NOT started.** Capture is live, so history accumulates now.
+- **Manual phone tests are still outstanding** — see §9 "Outstanding verification".
 
 ---
 
@@ -80,6 +82,41 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
   fires at +5s and correctly takes the "no chat_id" path; polling `getUpdates`
   returns 200.
 - **Docs**: `AGENTS.md` and `README.md` written/updated.
+
+### Phase 2A — Analytics capture (uncommitted)
+
+- **`docker-compose.yml`** — `db` service only: `postgres:16-alpine`, named
+  `postgres_data` volume, `127.0.0.1:5432`, `pg_isready` healthcheck, creds from
+  `POSTGRES_*` in `.env`.
+- **`schema.sql`** — idempotent tables `sessions`, `exchanges`, `errors`,
+  `llm_calls`, `proactive_messages` + indexes, applied at startup. `BIGINT
+  GENERATED ALWAYS AS IDENTITY`, `TIMESTAMPTZ` in UTC.
+- **`db.py`** — `AnalyticsStore` on psycopg v3 with a `ConnectionPool`
+  (min 1 / max 4). Sync internals run under `asyncio.to_thread`; public methods
+  are `async`. Methods: `start_or_touch_session`, `record_exchange` (exchange +
+  errors + llm calls in one transaction), `record_llm_call`, `record_proactive`,
+  `mark_proactive_replied`, `close`.
+- **Nudge linking** — a proactive row is linked only if it is the latest
+  unreplied nudge sent before the reply and **no exchange exists after its
+  `sent_at`**. Ignored nudges stay `replied_at NULL` instead of being
+  mis-credited by a later message.
+- **`paths.py` + `DATA_DIR`** — `chroma_data/`, `chat_id.txt`, `bot.log` all
+  resolve through `DATA_DIR` (default `.`), so Phase 2B can mount one volume.
+- **Reviewer prompt** — added per-error `category` enum (`articles`,
+  `verb_conjugation`, `case`, `word_order`, `preposition`, `vocabulary`,
+  `spelling`, `other`). `errors[]` is now parsed and persisted (previously
+  discarded).
+- **Token usage** — `LLMResponse` carries optional `model` + `LLMUsage`
+  (`input_tokens`/`output_tokens`), normalized for Groq Responses and OpenAI
+  Chat Completions. One `llm_calls` row per reviewer/converser/topic call.
+- **Model fix** — Groq retired `llama-3.1-8b-instant`; default is now
+  `openai/gpt-oss-20b` (verified against the Responses API).
+- **Config** — `DATABASE_URL` (optional; unset disables analytics),
+  `SESSION_GAP_MINUTES`, `DATA_DIR`; `Settings(extra="ignore")` because `.env`
+  is shared with Compose (`POSTGRES_*`).
+- **Verified** — schema idempotency, session gap, ignored-nudge guard, aggregate
+  queries, real Groq round-trip (article error captured with category), DB-down
+  reply path, pool recovery, startup fail-fast.
 
 ---
 
@@ -134,13 +171,17 @@ split recency into SQL.
 | `scheduler.py` | `chat_id.txt` persistence, `send_proactive_message`, `is_waking_hours`, `schedule_next` |
 | `llm_client.py` | `LLMResponse` + `GroqClient`/`OpenAIClient` + `get_llm_client()` |
 | `memory_store.py` | Chroma collection, embeddings, similarity, recent, count |
+| `db.py` | `AnalyticsStore`: sessions, exchanges, errors, `llm_calls`, proactive rows |
+| `schema.sql` | Idempotent schema applied at analytics startup |
+| `paths.py` | `DATA_DIR` + `data_path()` |
+| `docker-compose.yml` | Local `db` service (bot service in 2B) |
 | `prompts.py` | Reviewer/converser/topic prompts + builders |
-| `config.py` | `Settings` |
+| `config.py` | `Settings` (ignores Compose-only `POSTGRES_*`) |
 | `run_bot.{sh,ps1,cmd}` | Launchers (`.venv`) |
 | `AGENTS.md` / `README.md` | Agent guide / user guide |
 
-Note: `conversation.py:41-45` currently **discards** the reviewer's `errors[]`
-array (keeps only `topic` + `has_errors`). This is the key gap for analytics.
+Reviewer `errors[]` used to be discarded; `conversation.py` now parses and
+persists every error with category/severity plus per-call model/token usage.
 
 ---
 
@@ -148,50 +189,20 @@ array (keeps only `topic` + `has_errors`). This is the key gap for analytics.
 
 ### Phase 1 — Local verify + tidy ✅ DONE (`aff2e2f`)
 
-### Phase 2 — Postgres + capture + Dockerize ← NEXT
+### Phase 2A — Postgres + capture ✅ DONE (uncommitted)
 
-Do capture **before** deploy so history accumulates from day one.
+What shipped (details in §3): `db` compose service, `schema.sql`, `db.py`
+(`AnalyticsStore` on psycopg v3 + pool), reviewer `category`, `llm_calls` token
+usage, live capture in `conversation.py`, proactive logging in `scheduler.py`,
+`DATA_DIR` refactor, and non-blocking/degrading error handling. Verified with
+synthetic data, a real Groq round-trip, and DB-down tests.
 
-**A. Database foundation + capture**
-
-1. Prerequisite check: Docker Desktop on Windows, `docker compose` on Mint.
-2. `docker-compose.yml` — start with `db` service only:
-   `postgres:16-alpine`, named volume, creds via `.env`,
-   `pg_isready` healthcheck, bind `127.0.0.1:5432` locally.
-3. `schema.sql` (applied at startup with `CREATE TABLE IF NOT EXISTS`):
-   - `sessions(id, chat_id, started_at, last_activity_at)`
-   - `exchanges(id, chat_id, session_id→sessions, user_message, bot_reply,
-     topic, has_errors, latency_ms, model, created_at)`
-   - `errors(id, exchange_id→exchanges ON DELETE CASCADE, category, severity,
-     original, corrected, german_explanation, english_explanation)`
-   - `proactive_messages(id, chat_id, topic_text, sent_at, replied_at,
-     reply_exchange_id→exchanges)`
-   - indexes: `(chat_id, created_at DESC)`, `(exchange_id)`
-4. `db.py` — thin `AnalyticsStore` on **psycopg v3** (no ORM). Methods:
-   `start_or_touch_session` (gap-based, `SESSION_GAP_MINUTES`, default 15),
-   `record_exchange`, `record_proactive`, `mark_proactive_replied`, `close`.
-   Sync calls wrapped in `asyncio.to_thread` so handlers stay non-blocking.
-5. `prompts.py` — add per-error `category`:
-   `articles | verb_conjugation | case | word_order | preposition |
-   vocabulary | spelling | other`.
-6. `conversation.py` — parse full reviewer JSON incl. `errors`; time both LLM
-   calls (`perf_counter`); persist exchange + error rows + session; link reply
-   to pending proactive message.
-7. `scheduler.py` — insert `proactive_messages` row after each successful send.
-8. `config.py` / `.env.example` — `DATABASE_URL`, `SESSION_GAP_MINUTES`;
-   extend `LLMResponse` with optional `usage` + `model` (enables token stats).
-9. Path refactor — add `DATA_DIR` for `chat_id.txt`, `chroma_data/`, `bot.log`
-   so one volume mounts everything.
-10. Verify with a throwaway script: insert sample data, run aggregate queries
-    (messages/day, streak, session duration, topic spread, error rate by
-    severity/category, nudge reply rate), then a live Telegram round-trip.
-
-**B. Dockerize (same block, after A)**
+### Phase 2B — Dockerize bot ← NEXT
 
 - `Dockerfile` (python:3.10-slim + `libgomp1` for onnxruntime).
 - `.dockerignore` (`.venv`, `venv`, `__pycache__`, `.git`, `chroma_data`,
-  `*.log`, `.env`, `chat_id.txt`).
-- Compose: `bot` service, `depends_on: db (healthy)`, volumes for
+  `*.log`, `.env`, `chat_id.txt`, `data/`).
+- Compose: add `bot` service, `depends_on: db (healthy)`, volumes for
   `postgres_data` + `DATA_DIR` + **embedding model cache**,
   `TZ=Europe/Berlin`.
 - Verify `docker compose up` boots end-to-end before any VPS exists.
@@ -233,11 +244,12 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
 
 ---
 
-## 7. Analytics design (agreed, not implemented)
+## 7. Analytics design (capture implemented, UI pending)
 
 **Capture layer is the real work (~80%); the UI is ~20%.**
 
-- Reviewer output (`errors[]`) is currently thrown away — this is the blocker.
+- Reviewer output (`errors[]`) is now persisted with category/severity;
+  per-call model/token/latency usage lives in `llm_calls`.
 - **"Time spent" is inferred, not measured**: Telegram gives no session events.
   Use a gap heuristic (silence > `SESSION_GAP_MINUTES` starts a new session) and
   report session count/length, active days, streak — not literal wall-clock.
@@ -261,24 +273,30 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
 - `GroqClient` uses OpenAI's newer **`responses` API** (`input=`/`instructions=`),
   NOT `chat.completions`; `OpenAIClient` uses `chat.completions`. Do not
   accidentally "unify" them.
-- Default model `llama-3.1-8b-instant` is old; Groq may retire it — if 404,
-  update `LLM_MODEL`.
+- `llama-3.1-8b-instant` was **retired** by Groq. Default is now
+  `openai/gpt-oss-20b`; if a model 404s, list models and update `LLM_MODEL`.
 - In-memory history dies on restart (by design); Chroma persists.
 - Embedding model is **English-focused** (`bge-small-en`) for German content —
   known quality limitation.
 - `chat_id.txt` supports a **single chat only** (personal-scale by design).
 
-**Analytics / Postgres (upcoming)**
-- **Local dev will require Postgres running** (`docker compose up -d db`);
-  the double-click launcher no longer works alone.
+**Analytics / Postgres**
+- With `DATABASE_URL` set, local dev requires `docker compose up -d db`.
+  Unset it to run the bot without analytics.
 - **FastEmbed downloads ~80 MB on first run** — in Docker, use a cache volume
   or bake it in, else every rebuild re-downloads.
 - **onnxruntime needs `libgomp1`** on slim images; Chroma pulls heavy deps
   (image likely 1 GB+).
-- No Alembic yet — schema changes are manual until migrations are justified.
-- Reviewer prompt change affects parsing — tolerate a missing `category`.
-- `LLMResponse` has no `usage`/model today; extend it if you want token/cost
-  stats.
+- No Alembic yet — `schema.sql` only creates missing tables/indexes. Adding
+  columns to existing tables needs manual SQL (or drop the dev volume).
+- Reviewer output may omit `category` (older prompt/model) — code defaults to
+  `other` and tolerates malformed error entries.
+- Token usage is normalized: Groq Responses (`input/output_tokens`) vs OpenAI
+  Chat Completions (`prompt/completion_tokens`). Missing usage = NULL columns.
+- `.env` is shared with Compose; `Settings(extra="ignore")` is required or
+  startup fails on `POSTGRES_*`.
+- On Mint, Docker needs a fresh login after `usermod -aG docker`; use
+  `sg docker -c "docker ..."` until then.
 
 **Security / logs**
 - `httpx` logs full Telegram URLs **including the bot token** into `bot.log`
@@ -295,11 +313,14 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
 
 ## 9. Outstanding verification (do this first when you return)
 
-- [ ] Real phone test: double-click `run_bot.cmd` (with `.venv` + `.env`), send
-      `/start`, chat a few German sentences → confirm real LLM replies and
-      corrections.
+- [ ] Real phone test: double-click `run_bot.cmd` (with `.venv` + `.env` +
+      `docker compose up -d db`), send `/start`, chat a few German sentences →
+      confirm real LLM replies and corrections.
 - [ ] Confirm a **proactive topic is actually delivered** after `/start`
       (Phase 1 only verified the "no chat_id" skip path in logs).
+- [ ] Live capture check: after chatting, confirm `exchanges`, `errors` and
+      `llm_calls` rows exist (e.g. `docker compose exec db psql -U
+      language_buddy -d language_buddy`).
 - [ ] If anything misbehaves, check `bot.log` tail and reply quality.
 
 ---
@@ -308,20 +329,19 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
 
 ```powershell
 # Windows
-docker compose up -d db        # once Phase 2 exists
+docker compose up -d db        # analytics DB (optional if DATABASE_URL unset)
 .\.venv\Scripts\Activate.ps1   # or just double-click run_bot.cmd
 python bot.py
 ```
 
 ```bash
 # Linux Mint
-docker compose up -d db        # once Phase 2 exists
+docker compose up -d db        # analytics DB (optional if DATABASE_URL unset)
 source .venv/bin/activate
 python bot.py
 ```
 
-Then: do §9, confirm Docker is installed, and start **Phase 2A** (schema +
-`db.py` + capture), before writing any Docker files.
+Then: do §9, then start **Phase 2B** (`Dockerfile`, bot service, volumes).
 
 **Defaults already chosen** (unless the owner changes them): psycopg v3 sync +
 `asyncio.to_thread`; no ORM; no Alembic yet; do the `DATA_DIR` refactor now;

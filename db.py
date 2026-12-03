@@ -1,0 +1,289 @@
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Optional
+
+from psycopg_pool import ConnectionPool
+
+logger = logging.getLogger(__name__)
+
+SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class AnalyticsStore:
+    def __init__(self, database_url: str, session_gap_minutes: int = 15):
+        self._session_gap = timedelta(minutes=session_gap_minutes)
+        self._pool = ConnectionPool(
+            conninfo=database_url,
+            min_size=1,
+            max_size=4,
+            timeout=10.0,
+            open=True,
+        )
+        try:
+            self._init_schema()
+        except Exception:
+            self._pool.close()
+            raise
+
+    def _init_schema(self) -> None:
+        schema = SCHEMA_PATH.read_text(encoding="utf-8")
+        with self._pool.connection(timeout=5.0) as conn:
+            with conn.cursor() as cur:
+                cur.execute(schema)
+        logger.info("Analytics schema ready")
+
+    async def start_or_touch_session(
+        self, chat_id: int, now: Optional[datetime] = None
+    ) -> int:
+        return await asyncio.to_thread(
+            self._start_or_touch_session, chat_id, now or _utcnow()
+        )
+
+    def _start_or_touch_session(self, chat_id: int, now: datetime) -> int:
+        with self._pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT id, last_activity_at
+                    FROM sessions
+                    WHERE chat_id = %s
+                    ORDER BY last_activity_at DESC
+                    LIMIT 1
+                    """,
+                    (chat_id,),
+                )
+                row = cur.fetchone()
+                if row is None or now - row[1] > self._session_gap:
+                    cur.execute(
+                        """
+                        INSERT INTO sessions (chat_id, started_at, last_activity_at)
+                        VALUES (%s, %s, %s)
+                        RETURNING id
+                        """,
+                        (chat_id, now, now),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE sessions
+                        SET last_activity_at = %s
+                        WHERE id = %s
+                        RETURNING id
+                        """,
+                        (now, row[0]),
+                    )
+                return cur.fetchone()[0]
+
+    async def record_exchange(
+        self,
+        chat_id: int,
+        session_id: Optional[int],
+        user_message: str,
+        bot_reply: str,
+        topic: Optional[str],
+        has_errors: bool,
+        latency_ms: int,
+        errors: list[dict],
+        llm_calls: list[dict],
+        now: Optional[datetime] = None,
+    ) -> int:
+        return await asyncio.to_thread(
+            self._record_exchange,
+            chat_id,
+            session_id,
+            user_message,
+            bot_reply,
+            topic,
+            has_errors,
+            latency_ms,
+            errors,
+            llm_calls,
+            now or _utcnow(),
+        )
+
+    def _record_exchange(
+        self,
+        chat_id: int,
+        session_id: Optional[int],
+        user_message: str,
+        bot_reply: str,
+        topic: Optional[str],
+        has_errors: bool,
+        latency_ms: int,
+        errors: list[dict],
+        llm_calls: list[dict],
+        now: datetime,
+    ) -> int:
+        with self._pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO exchanges (
+                        chat_id, session_id, user_message, bot_reply,
+                        topic, has_errors, latency_ms, created_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id
+                    """,
+                    (
+                        chat_id,
+                        session_id,
+                        user_message,
+                        bot_reply,
+                        topic,
+                        has_errors,
+                        latency_ms,
+                        now,
+                    ),
+                )
+                exchange_id = cur.fetchone()[0]
+
+                if errors:
+                    cur.executemany(
+                        """
+                        INSERT INTO errors (
+                            exchange_id, category, severity, original,
+                            corrected, german_explanation, english_explanation
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        [
+                            (
+                                exchange_id,
+                                error.get("category") or "other",
+                                error.get("severity") or "unknown",
+                                error["original"],
+                                error.get("corrected"),
+                                error.get("german_explanation"),
+                                error.get("english_explanation"),
+                            )
+                            for error in errors
+                        ],
+                    )
+
+                for call in llm_calls:
+                    cur.execute(
+                        """
+                        INSERT INTO llm_calls (
+                            exchange_id, role, model, input_tokens,
+                            output_tokens, latency_ms, created_at
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s)
+                        """,
+                        (
+                            exchange_id,
+                            call["role"],
+                            call.get("model"),
+                            call.get("input_tokens"),
+                            call.get("output_tokens"),
+                            call.get("latency_ms"),
+                            now,
+                        ),
+                    )
+                return exchange_id
+
+    async def record_llm_call(
+        self,
+        role: str,
+        model: Optional[str] = None,
+        input_tokens: Optional[int] = None,
+        output_tokens: Optional[int] = None,
+        latency_ms: Optional[int] = None,
+        now: Optional[datetime] = None,
+    ) -> None:
+        await asyncio.to_thread(
+            self._record_llm_call,
+            role,
+            model,
+            input_tokens,
+            output_tokens,
+            latency_ms,
+            now or _utcnow(),
+        )
+
+    def _record_llm_call(
+        self,
+        role: str,
+        model: Optional[str],
+        input_tokens: Optional[int],
+        output_tokens: Optional[int],
+        latency_ms: Optional[int],
+        now: datetime,
+    ) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO llm_calls (
+                    role, model, input_tokens, output_tokens, latency_ms, created_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                (role, model, input_tokens, output_tokens, latency_ms, now),
+            )
+
+    async def record_proactive(
+        self, chat_id: int, topic_text: str, now: Optional[datetime] = None
+    ) -> int:
+        return await asyncio.to_thread(
+            self._record_proactive, chat_id, topic_text, now or _utcnow()
+        )
+
+    def _record_proactive(self, chat_id: int, topic_text: str, now: datetime) -> int:
+        with self._pool.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO proactive_messages (chat_id, topic_text, sent_at)
+                    VALUES (%s, %s, %s)
+                    RETURNING id
+                    """,
+                    (chat_id, topic_text, now),
+                )
+                return cur.fetchone()[0]
+
+    async def mark_proactive_replied(
+        self,
+        chat_id: int,
+        exchange_id: int,
+        now: Optional[datetime] = None,
+    ) -> None:
+        await asyncio.to_thread(
+            self._mark_proactive_replied, chat_id, exchange_id, now or _utcnow()
+        )
+
+    def _mark_proactive_replied(
+        self, chat_id: int, exchange_id: int, now: datetime
+    ) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                """
+                UPDATE proactive_messages AS p
+                SET replied_at = %s, reply_exchange_id = %s
+                WHERE p.id = (
+                    SELECT p2.id
+                    FROM proactive_messages AS p2
+                    WHERE p2.chat_id = %s
+                      AND p2.replied_at IS NULL
+                      AND p2.sent_at <= %s
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM exchanges AS e
+                          WHERE e.chat_id = p2.chat_id
+                            AND e.created_at > p2.sent_at
+                            AND e.id <> %s
+                      )
+                    ORDER BY p2.sent_at DESC
+                    LIMIT 1
+                )
+                """,
+                (now, exchange_id, chat_id, now, exchange_id),
+            )
+
+    def close(self) -> None:
+        self._pool.close()

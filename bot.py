@@ -5,15 +5,17 @@ from telegram.ext import Application, CommandHandler, MessageHandler, filters
 
 from config import settings
 from conversation import ConversationManager
+from db import AnalyticsStore
 from llm_client import get_llm_client
 from memory_store import MemoryStore
+from paths import data_path
 from scheduler import save_chat_id, setup_scheduler
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
     handlers=[
-        logging.FileHandler("bot.log"),
+        logging.FileHandler(data_path("bot.log")),
         logging.StreamHandler(),
     ],
 )
@@ -69,14 +71,25 @@ def main():
     logger.info("Initializing LLM client...")
     llm = get_llm_client()
 
+    analytics = None
+    if settings.database_url:
+        logger.info("Initializing analytics store...")
+        analytics = AnalyticsStore(
+            settings.database_url,
+            session_gap_minutes=settings.session_gap_minutes,
+        )
+    else:
+        logger.info("DATABASE_URL not set — analytics disabled")
+
     logger.info("Initializing memory store...")
     memory = MemoryStore()
     logger.info(f"Memory store ready. Existing entries: {memory.count()}")
 
-    conversation_manager = ConversationManager(llm, memory)
+    conversation_manager = ConversationManager(llm, memory, analytics)
 
     app = Application.builder().token(settings.telegram_token).build()
     app.bot_data["conversation_manager"] = conversation_manager
+    app.bot_data["analytics"] = analytics
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("bye", bye))
@@ -85,15 +98,19 @@ def main():
     setup_scheduler(app)
     logger.info(f"Starting bot in {settings.bot_mode} mode...")
 
-    if settings.bot_mode == "webhook":
-        app.run_webhook(
-            listen="0.0.0.0",
-            port=settings.webhook_port,
-            url_path=settings.telegram_token,
-            webhook_url=f"{settings.webhook_url}/{settings.telegram_token}",
-        )
-    else:
-        app.run_polling(allowed_updates=Update.ALL_TYPES)
+    try:
+        if settings.bot_mode == "webhook":
+            app.run_webhook(
+                listen="0.0.0.0",
+                port=settings.webhook_port,
+                url_path=settings.telegram_token,
+                webhook_url=f"{settings.webhook_url}/{settings.telegram_token}",
+            )
+        else:
+            app.run_polling(allowed_updates=Update.ALL_TYPES)
+    finally:
+        if analytics:
+            analytics.close()
 
 
 if __name__ == "__main__":

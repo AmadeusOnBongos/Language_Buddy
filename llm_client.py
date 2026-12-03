@@ -8,9 +8,41 @@ from config import settings
 
 
 @dataclass
+class LLMUsage:
+    input_tokens: int
+    output_tokens: int
+
+
+@dataclass
 class LLMResponse:
     content: str
     finish_reason: str
+    model: Optional[str] = None
+    usage: Optional[LLMUsage] = None
+
+
+def _responses_usage(response) -> Optional[LLMUsage]:
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return None
+    input_tokens = getattr(usage, "input_tokens", None)
+    output_tokens = getattr(usage, "output_tokens", None)
+    if input_tokens is None and output_tokens is None:
+        return None
+    return LLMUsage(
+        input_tokens=input_tokens or 0,
+        output_tokens=output_tokens or 0,
+    )
+
+
+def _chat_usage(response) -> Optional[LLMUsage]:
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return None
+    return LLMUsage(
+        input_tokens=getattr(usage, "prompt_tokens", 0) or 0,
+        output_tokens=getattr(usage, "completion_tokens", 0) or 0,
+    )
 
 
 class LLMClient(ABC):
@@ -60,6 +92,8 @@ class GroqClient(LLMClient):
         return LLMResponse(
             content=response.output_text or "",
             finish_reason="stop",
+            model=getattr(response, "model", None),
+            usage=_responses_usage(response),
         )
 
     async def async_chat(
@@ -80,6 +114,8 @@ class GroqClient(LLMClient):
         return LLMResponse(
             content=response.output_text or "",
             finish_reason="stop",
+            model=getattr(response, "model", None),
+            usage=_responses_usage(response),
         )
 
 
@@ -108,6 +144,8 @@ class OpenAIClient(LLMClient):
         return LLMResponse(
             content=choice.message.content or "",
             finish_reason=choice.finish_reason or "",
+            model=getattr(response, "model", None),
+            usage=_chat_usage(response),
         )
 
     async def async_chat(
@@ -129,6 +167,8 @@ class OpenAIClient(LLMClient):
         return LLMResponse(
             content=choice.message.content or "",
             finish_reason=choice.finish_reason or "",
+            model=getattr(response, "model", None),
+            usage=_chat_usage(response),
         )
 
 

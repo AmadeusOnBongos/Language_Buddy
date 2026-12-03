@@ -10,15 +10,17 @@ Built as an entry for the Gemma4 hackathon and as a hands-on project for learnin
 - **Quietly corrects you.** Behind the scenes, a "reviewer" checks each of your messages for grammar and word-choice errors. The bot then works corrections into its reply — directly for major errors, more lightly for minor ones.
 - **Message you first.** On a random schedule during waking hours (default 9:00–22:00), the bot sends you a German topic so you always have something to practice with.
 - **Remembers the past.** It keeps a memory of previous conversations and uses them to pull up relevant context and avoid repeating old topics.
+- **Records your progress.** Every exchange, correction and LLM call is stored in Postgres (topics, error categories, tokens, sessions, and whether proactive nudges get answered) so a future stats dashboard can show your learning history.
 
 ## Current status
 
 - Everything above works locally (Windows/any Python 3.10+ machine).
-- **Deployment is in progress** — Dockerizing and launching on your own server (VPS + webhook + HTTPS) is the next milestone. See the roadmap below.
+- **Progress tracking is live** — analytics capture runs against a local Postgres container.
+- **Deployment is in progress** — Dockerizing the bot and launching on your own server (VPS + webhook + HTTPS) is the next milestone. See the roadmap below.
 
 ## Getting started (run it yourself)
 
-**Requirements:** Python 3.10+, a Telegram bot token, and an LLM API key.
+**Requirements:** Python 3.10+, a Telegram bot token, an LLM API key, and Docker (for the optional analytics database).
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) on Telegram and paste the token into your project's `.env`.
 2. Get an API key (default provider is [Groq](https://console.groq.com/); OpenAI is also supported via `LLM_PROVIDER`).
@@ -29,10 +31,13 @@ Built as an entry for the Gemma4 hackathon and as a hands-on project for learnin
    .venv\Scripts\Activate.ps1          # Windows (PowerShell); on Linux: source .venv/bin/activate
    pip install -r requirements.txt
    cp .env.example .env                # fill in TELEGRAM_TOKEN and LLM_API_KEY
+   docker compose up -d db             # analytics database
    python bot.py
    ```
 
    Or skip the terminal: double-click `run_bot.cmd` on Windows, or run `./run_bot.sh` on Linux. Both launchers use `.venv` and fail with a clear error if it doesn't exist yet.
+
+   Prefer no database? Remove/leave empty `DATABASE_URL` in `.env` and the bot runs without analytics.
 
 4. Open your bot in Telegram, send `/start`, and just start typing in German. The bot will occasionally message you on its own, too.
 
@@ -46,6 +51,7 @@ All configuration (LLM model, difficulty level, schedule times/intervals, bot mo
 ## Roadmap
 
 - [x] **Local polish** — scheduler firing verified in polling mode, bug fixes, pinned dependencies
+- [x] **Progress tracking** — Postgres capture of sessions, exchanges, corrections, tokens and nudges
 - [ ] **Dockerize** — container + compose setup with persistent storage
 - [ ] **Deploy** — VPS + Docker + HTTPS webhook (Caddy), provider-agnostic so anyone can self-host
 - [ ] **Future ideas** — practice streaks, a `/stop` quiet mode, and a small stats site

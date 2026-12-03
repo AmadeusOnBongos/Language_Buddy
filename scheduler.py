@@ -7,6 +7,7 @@ from telegram.ext import ContextTypes
 
 from config import settings
 from conversation import ConversationManager
+from paths import data_path
 
 logger = logging.getLogger(__name__)
 
@@ -18,14 +19,14 @@ def is_waking_hours(now: datetime | None = None) -> bool:
 
 def load_chat_id() -> int | None:
     try:
-        with open("chat_id.txt") as f:
+        with open(data_path("chat_id.txt")) as f:
             return int(f.read().strip())
     except (FileNotFoundError, ValueError):
         return None
 
 
 def save_chat_id(chat_id: int):
-    with open("chat_id.txt", "w") as f:
+    with open(data_path("chat_id.txt"), "w") as f:
         f.write(str(chat_id))
 
 
@@ -53,6 +54,13 @@ async def send_proactive_message(context: ContextTypes.DEFAULT_TYPE):
         topic = await conversation_manager.generate_topic()
         await context.bot.send_message(chat_id=chat_id, text=topic)
         logger.info(f"Proactive message sent: {topic[:100]}")
+
+        analytics = context.bot_data.get("analytics")
+        if analytics:
+            try:
+                await analytics.record_proactive(chat_id, topic)
+            except Exception as e:
+                logger.warning(f"Failed to record proactive message: {e}")
     except Exception as e:
         logger.error(f"Failed to send proactive message: {e}", exc_info=True)
 

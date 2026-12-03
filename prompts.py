@@ -12,8 +12,10 @@ For each student message:
 3. Classify each error as 'minor' or 'major'
    - 'major': the meaning is completely different, or the sentence becomes unintelligible
    - 'minor': grammatical mistakes (wrong article, wrong ending, etc.)
-4. Provide an explanation in simple German (appropriate for {LEVEL} level)
-5. Optionally: provide an explanation in English
+4. Assign exactly one category from: articles, verb_conjugation, case, word_order,
+   preposition, vocabulary, spelling, other
+5. Provide an explanation in simple German (appropriate for {LEVEL} level)
+6. Optionally: provide an explanation in English
 
 Respond ONLY in the following JSON format:
 {{
@@ -24,6 +26,7 @@ Respond ONLY in the following JSON format:
       "original": "the incorrect word or phrase",
       "corrected": "the corrected version",
       "type": "minor or major",
+      "category": "articles | verb_conjugation | case | word_order | preposition | vocabulary | spelling | other",
       "german_explanation": "simple explanation in German",
       "english_explanation": "optional: explanation in English"
     }}

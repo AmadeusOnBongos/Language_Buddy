@@ -1,23 +1,50 @@
 import json
 import logging
+from time import perf_counter
 
 from config import settings
-from llm_client import LLMClient
+from db import AnalyticsStore
+from llm_client import LLMClient, LLMResponse
 from memory_store import MemoryStore
 from prompts import build_converser_prompt, build_reviewer_prompt, build_topic_prompt
 
 logger = logging.getLogger(__name__)
 
 
+def _llm_call(role: str, response: LLMResponse, latency_ms: int) -> dict:
+    usage = response.usage
+    return {
+        "role": role,
+        "model": response.model,
+        "input_tokens": usage.input_tokens if usage else None,
+        "output_tokens": usage.output_tokens if usage else None,
+        "latency_ms": latency_ms,
+    }
+
+
 class ConversationManager:
-    def __init__(self, llm: LLMClient, memory: MemoryStore):
+    def __init__(
+        self,
+        llm: LLMClient,
+        memory: MemoryStore,
+        analytics: AnalyticsStore | None = None,
+    ):
         self.llm = llm
         self.memory = memory
+        self.analytics = analytics
         self._histories: dict[int, list[dict]] = {}
 
     async def process_message(self, chat_id: int, user_message: str) -> str:
         if chat_id not in self._histories:
             self._histories[chat_id] = []
+
+        started = perf_counter()
+        session_id = None
+        if self.analytics:
+            try:
+                session_id = await self.analytics.start_or_touch_session(chat_id)
+            except Exception as e:
+                logger.warning(f"Analytics session capture failed: {e}")
 
         similar = self.memory.search_similar(user_message)
         context_docs = [s["document"] for s in similar]
@@ -27,22 +54,46 @@ class ConversationManager:
             conversation_history=self._histories[chat_id],
         )
         logger.info("Calling reviewer...")
+        reviewer_started = perf_counter()
         review_response = await self.llm.async_chat(
             reviewer_msgs,
             temperature=settings.reviewer_temperature,
             model=settings.reviewer_model or settings.llm_model,
         )
+        reviewer_latency_ms = int((perf_counter() - reviewer_started) * 1000)
         review_result = review_response.content
         logger.info(f"Review result: {review_result[:300]}")
 
         topic = None
         has_errors = False
+        errors: list[dict] = []
         try:
             review_json = json.loads(review_result)
+        except json.JSONDecodeError:
+            review_json = None
+
+        if isinstance(review_json, dict):
             topic = review_json.get("topic")
-            has_errors = review_json.get("has_errors", False)
-        except (json.JSONDecodeError, KeyError):
-            pass
+            has_errors = bool(review_json.get("has_errors", False))
+            raw_errors = review_json.get("errors") or []
+            if isinstance(raw_errors, list):
+                for error in raw_errors:
+                    if not isinstance(error, dict) or not error.get("original"):
+                        continue
+                    errors.append(
+                        {
+                            "category": error.get("category") or "other",
+                            "severity": error.get("type")
+                            or error.get("severity")
+                            or "unknown",
+                            "original": error["original"],
+                            "corrected": error.get("corrected"),
+                            "german_explanation": error.get("german_explanation"),
+                            "english_explanation": error.get("english_explanation"),
+                        }
+                    )
+        if errors:
+            has_errors = True
 
         recent_from_store = []
         if not self._histories[chat_id]:
@@ -60,14 +111,36 @@ class ConversationManager:
         )
 
         logger.info("Calling converser...")
+        converser_started = perf_counter()
         converser_response = await self.llm.async_chat(
             converser_msgs,
             temperature=settings.converser_temperature,
         )
+        converser_latency_ms = int((perf_counter() - converser_started) * 1000)
         bot_reply = converser_response.content
         logger.info(f"Bot reply: {bot_reply[:300]}")
 
         self.memory.add_exchange(user_message, bot_reply, topic=topic)
+
+        if self.analytics:
+            try:
+                exchange_id = await self.analytics.record_exchange(
+                    chat_id=chat_id,
+                    session_id=session_id,
+                    user_message=user_message,
+                    bot_reply=bot_reply,
+                    topic=topic,
+                    has_errors=has_errors,
+                    latency_ms=int((perf_counter() - started) * 1000),
+                    errors=errors,
+                    llm_calls=[
+                        _llm_call("reviewer", review_response, reviewer_latency_ms),
+                        _llm_call("converser", converser_response, converser_latency_ms),
+                    ],
+                )
+                await self.analytics.mark_proactive_replied(chat_id, exchange_id)
+            except Exception as e:
+                logger.warning(f"Analytics exchange capture failed: {e}")
 
         self._histories[chat_id].append({"role": "user", "content": user_message})
         self._histories[chat_id].append({"role": "assistant", "content": bot_reply})
@@ -85,10 +158,22 @@ class ConversationManager:
         recent_topics = [t for t in recent_topics if t]
 
         topic_prompt = build_topic_prompt(recent_topics)
+        started = perf_counter()
         response = await self.llm.async_chat(
             [{"role": "user", "content": topic_prompt}],
             temperature=0.8,
         )
+        if self.analytics:
+            try:
+                await self.analytics.record_llm_call(
+                    **_llm_call(
+                        "topic",
+                        response,
+                        int((perf_counter() - started) * 1000),
+                    )
+                )
+            except Exception as e:
+                logger.warning(f"Analytics topic capture failed: {e}")
         return response.content
 
     def clear_history(self, chat_id: int) -> None:

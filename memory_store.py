@@ -7,13 +7,14 @@ from chromadb.config import Settings as ChromaSettings
 from fastembed import TextEmbedding
 
 from config import settings
+from paths import data_path
 
 
 class MemoryStore:
     def __init__(self):
         self.embedder = TextEmbedding(model_name=settings.embedding_model)
         self.client = chromadb.PersistentClient(
-            path="./chroma_data",
+            path=str(data_path("chroma_data")),
             settings=ChromaSettings(anonymized_telemetry=False),
         )
         self.collection = self.client.get_or_create_collection(

@@ -3,11 +3,15 @@ from typing import Optional
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     telegram_token: str
     llm_provider: str = "groq"
-    llm_model: str = "llama-3.1-8b-instant"
+    llm_model: str = "openai/gpt-oss-20b"
     llm_api_key: str
     llm_base_url: Optional[str] = "https://api.groq.com/openai/v1"
     german_level: str = "A1-A2"
@@ -19,6 +23,9 @@ class Settings(BaseSettings):
     schedule_min_interval_minutes: int = 60
     schedule_max_interval_minutes: int = 240
     timezone: str = "Europe/Berlin"
+    database_url: Optional[str] = None
+    session_gap_minutes: int = 15
+    data_dir: str = "."
     bot_mode: str = "polling"
     webhook_url: Optional[str] = None
     webhook_port: int = 8443
