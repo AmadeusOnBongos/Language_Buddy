@@ -53,6 +53,7 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 | `run_bot.cmd` | Double-clickable trampoline for Windows: calls `run_bot.ps1` with `-ExecutionPolicy Bypass`, pauses on failure so the window doesn't vanish. |
 | `.env.example` | Template for config (copy to `.env`). |
 | `docs/TIMELINE.md` | Full project history, decisions, phase-by-phase plan, analytics design, consolidated gotchas. Read this after a long break. |
+| `docs/PROJECT_GUIDE.md` | Plain-language wiki: how the parts fit, file-by-file reference, and concept explainers (Docker, Compose, Postgres, RAG, vector DBs, async, etc.) plus a Q&A log. Read when confused about a concept. |
 
 ## Running locally
 
@@ -105,6 +106,7 @@ Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PRO
 1. **Update this `AGENTS.md` file every time a major feature is added or an important bug is fixed.** Keep status, architecture, config, and gotchas accurate. Don't wait for the owner to ask.
 2. **Update `README.md` whenever a MAJOR feature or change is implemented** so the user-facing story stays current. (Minor fixes don't require a README change.)
 3. **Keep `docs/TIMELINE.md` current** — update its status snapshot and roadmap as phases advance. It is the durable project memory across sessions/workstations.
+4. **Maintain `docs/PROJECT_GUIDE.md`** — the plain-language explainer/wiki. If the owner asks a new conceptual question, record it in the guide's Questions & Answers log and make sure the answer is documented. Whenever a new feature, tool, or technology is added to the project, add an explanation (what it is, what tools it uses, how it works) to the guide. Keep it detailed enough to serve as the owner's personal project wiki.
 
 ## Roadmap (incremental) — full detail in `docs/TIMELINE.md`
 

@@ -1,0 +1,805 @@
+# Language_Buddy — Project Guide & Wiki
+
+This is the **plain-language explainer** for the project: how every piece works,
+how the parts fit together, and the concepts behind them (Docker, Postgres, RAG,
+vector databases, LLMs, async, and so on). It is written to be re-read whenever
+something feels confusing.
+
+> **Intended reader:** the project owner (and future you). No prior Docker or
+> database knowledge is assumed. Where a term is jargon, it is explained the
+> first time it appears and again in the [Glossary](#12-glossary).
+
+**Related docs**
+- [`AGENTS.md`](../AGENTS.md) — fast architecture reference + conventions for agents.
+- [`docs/TIMELINE.md`](TIMELINE.md) — project history, decisions, roadmap, gotchas.
+- [`README.md`](../README.md) — short user-facing story.
+
+**Maintenance (see `AGENTS.md`)**: whenever a new concept/feature/tool enters the
+project, add an explanation here (what it is, what tools it uses, how it works).
+Whenever the owner asks a conceptual question, record it in the
+[Questions & Answers log](#13-questions--answers-log) and make sure its answer is
+somewhere in this doc.
+
+---
+
+## Table of contents
+
+1. [What the project is](#1-what-the-project-is)
+2. [The 30-second mental model](#2-the-30-second-mental-model)
+3. [Repository layout & file reference](#3-repository-layout--file-reference)
+4. [How the parts work together](#4-how-the-parts-work-together)
+5. [Concepts explained](#5-concepts-explained)
+6. [The database (tables & data model)](#6-the-database-tables--data-model)
+7. [Configuration reference](#7-configuration-reference)
+8. [Running it locally](#8-running-it-locally)
+9. [How Docker is used to deploy](#9-how-docker-is-used-to-deploy)
+10. [Design decisions & why](#10-design-decisions--why)
+11. [Known limitations & gotchas](#11-known-limitations--gotchas)
+12. [Glossary](#12-glossary)
+13. [Questions & Answers log](#13-questions--answers-log)
+14. [What's not covered yet (deferred topics)](#14-whats-not-covered-yet-deferred-topics)
+
+---
+
+## 1. What the project is
+
+A **Telegram bot that helps one person practice German (A1–A2)**. It does three
+things:
+
+1. **Converses** — you write German; the bot replies like a friendly language
+   partner. A separate "reviewer" step checks your message for mistakes and the
+   "converser" folds corrections into the reply.
+2. **Proactively messages** — on a random schedule during waking hours
+   (default 9:00–22:00 Europe/Berlin) it sends a German topic to keep practice
+   habitual.
+3. **Remembers & measures** — past exchanges are embedded for semantic recall
+   (RAG), and every exchange/mistake/LLM call is logged to Postgres for future
+   analytics.
+
+It was built for the Gemma4 hackathon and doubles as a learning vehicle for
+LLMs, RAG, and backend deployment. It is built **incrementally** on purpose.
+
+---
+
+## 2. The 30-second mental model
+
+- `app/bot.py` is the **front door** (Telegram entrypoint and wiring).
+- `app/conversation.py` is the **conductor** (runs the two-LLM pipeline).
+- `app/llm_client.py` talks to the **LLM provider** (Groq/OpenAI).
+- `app/prompts.py` holds the **text prompts** ("personality"/instructions).
+- `app/memory_store.py` is the **long-term memory** (RAG via ChromaDB).
+- `app/db.py` + `app/schema.sql` are the **analytics recorder** (Postgres).
+- `app/scheduler.py` is the **proactive alarm clock**.
+- `app/config.py` reads **`.env`** into typed settings; `app/paths.py` turns
+  `DATA_DIR` into real file paths.
+- `docker-compose.yml` currently runs the **Postgres database**; later it will
+  also run the bot container itself.
+
+One message flows: **Telegram → bot → conversation → memory(search) →
+LLM(reviewer) → LLM(converser) → memory(store) → Postgres(log) → Telegram reply.**
+
+---
+
+## 3. Repository layout & file reference
+
+```
+Language_Buddy/
+├── app/                     # application package (run with `python -m app.bot`)
+│   ├── __init__.py          # makes `app` an importable package (empty on purpose)
+│   ├── bot.py               # entrypoint: handlers, wiring, polling/webhook
+│   ├── config.py            # typed settings loaded from .env (pydantic-settings)
+│   ├── paths.py             # DATA_DIR + data_path() helper, creates the dir
+│   ├── conversation.py      # ConversationManager: the reviewer→converser pipeline
+│   ├── prompts.py           # system prompts + prompt builders
+│   ├── llm_client.py        # LLMClient interface + Groq/OpenAI implementations
+│   ├── memory_store.py      # ChromaDB vector memory (RAG)
+│   ├── db.py                # AnalyticsStore: Postgres writes (sessions/exchanges…)
+│   ├── schema.sql           # idempotent table/index definitions
+│   └── scheduler.py         # proactive-message job loop
+├── docs/
+│   ├── TIMELINE.md          # durable project memory (history/roadmap/decisions)
+│   └── PROJECT_GUIDE.md     # this file
+├── run_bot.sh               # Linux launcher (python -m app.bot)
+├── run_bot.ps1              # Windows PowerShell launcher
+├── run_bot.cmd              # Windows double-click trampoline
+├── docker-compose.yml       # currently the `db` (Postgres) service
+├── requirements.txt         # pinned Python dependencies
+├── .env.example             # template for local config (copy to .env)
+├── .gitignore               # keeps secrets/data out of git
+├── opencode.json            # opencode permissions (denies reading/writing .env)
+├── README.md                # short user-facing overview
+└── AGENTS.md                # agent/human architecture reference + rules
+```
+
+### File-by-file
+
+| File | What it does |
+| --- | --- |
+| `app/bot.py` | Builds the LLM client, `AnalyticsStore`, `MemoryStore`, `ConversationManager`; registers `/start`, `/bye`, and free-text handlers; starts polling or webhook; sets up the scheduler. |
+| `app/config.py` | Defines `Settings` (pydantic-settings) with types/defaults and reads `.env`. Exposes a single `settings` object used across the app. |
+| `app/paths.py` | Turns `settings.data_dir` into a `Path`, creates it if missing, and returns file locations via `data_path(name)`. |
+| `app/conversation.py` | `ConversationManager.process_message()` orchestrates one exchange; `generate_topic()` makes proactive topics; `clear_history()` resets a chat's in-memory history. |
+| `app/prompts.py` | Holds `REVIEWER_SYSTEM`, `CONVERSER_SYSTEM`, `TOPIC_GENERATOR` and the builder functions that assemble message lists. |
+| `app/llm_client.py` | `LLMClient` abstract base; `GroqClient` (uses the OpenAI `responses` API) and `OpenAIClient` (uses `chat.completions`); `get_llm_client()` factory. Normalizes token usage into `LLMUsage`. |
+| `app/memory_store.py` | `MemoryStore`: FastEmbed embeddings + persistent ChromaDB collection. `add_exchange`, `search_similar`, `get_recent_exchanges`, `count`. |
+| `app/db.py` | `AnalyticsStore`: psycopg v3 + `ConnectionPool`. Manages sessions (gap heuristic), exchanges + errors + LLM calls in one transaction, proactive rows, and nudge→reply linking. |
+| `app/schema.sql` | `CREATE TABLE/INDEX IF NOT EXISTS` for `sessions`, `exchanges`, `errors`, `llm_calls`, `proactive_messages`. |
+| `app/scheduler.py` | `is_waking_hours`, `load_chat_id`/`save_chat_id`, `send_proactive_message`, `schedule_next`, `setup_scheduler`. |
+| `docker-compose.yml` | Defines the local `db` service (Postgres 16). Phase 2B will add a `bot` service. |
+| `run_bot.*` | Convenience launchers that use `.venv` and run `python -m app.bot`. |
+| `.env.example` | Documents every config key; copy to `.env` and fill secrets. |
+
+---
+
+## 4. How the parts work together
+
+### 4.1 Diagram
+
+```
+                         ┌─────────────────────────┐
+   Telegram servers ◄───►│  app/bot.py             │  (polling: bot asks for
+   (user's phone)        │  handlers + wiring       │   updates; webhook: Telegram
+                         └───────────┬─────────────┘   posts to us)
+                                     │ process_message()
+                         ┌───────────▼─────────────┐
+                         │ app/conversation.py     │  the conductor
+                         └──┬───────┬───────┬──────┘
+                            │       │       │
+             ┌──────────────▼─┐ ┌───▼────┐ ┌▼───────────────┐
+             │ app/prompts.py │ │ app/   │ │ app/db.py      │
+             │ (text)         │ │ llm_   │ │ (Postgres)     │
+             └────────────────┘ │ client │ └──────┬─────────┘
+                                └───┬────┘        │
+                ┌───────────────────┘             │
+                ▼                                 ▼
+        Groq / OpenAI API                Postgres container "db"
+        (the actual LLM)                 (docker-compose, volume)
+
+             app/memory_store.py ──► ChromaDB (DATA_DIR/chroma_data) + FastEmbed
+
+   app/config.py (reads .env) ──► `settings` ──► used by nearly every module
+   app/paths.py ──► DATA_DIR-relative paths (chroma_data/, chat_id.txt, bot.log)
+   app/scheduler.py ──► job queue → generate_topic() → Telegram + proactive_messages
+```
+
+### 4.2 Startup sequence (`app/bot.py:main`)
+
+1. Load `settings` (already imported; reads `.env` when `app.config` is imported).
+2. Build the LLM client via `get_llm_client()` (Groq or OpenAI).
+3. If `DATABASE_URL` is set, construct `AnalyticsStore` (opens a connection pool,
+   applies `schema.sql`). If unset, analytics is skipped. If set but Postgres is
+   unreachable **at startup**, this fails fast.
+4. Construct `MemoryStore` (loads the embedding model, opens Chroma).
+5. Construct `ConversationManager(llm, memory, analytics)`.
+6. Build the Telegram `Application`, register `/start`, `/bye`, and text handlers.
+7. `setup_scheduler(app)` schedules the first proactive check.
+8. Run polling (default) or webhook.
+
+### 4.3 One exchange, step by step (`app/conversation.py:process_message`)
+
+When you send a German message:
+
+1. **bot.py `handle_message`** receives the update, extracts `chat_id` + text and
+   calls `process_message`.
+2. Ensure an **in-memory history** list exists for this chat.
+3. **Session tracking** (if analytics on): `start_or_touch_session` inserts a new
+   `sessions` row or refreshes `last_activity_at` (gap heuristic — see §5.15).
+4. **RAG retrieval**: `memory.search_similar(user_message)` embeds your message
+   and asks Chroma for the top-k most similar past exchanges (default 5).
+5. **Reviewer prompt**: `build_reviewer_prompt(...)` = reviewer system prompt +
+   last 6 history messages + your new message.
+6. **Reviewer LLM call**: `llm.async_chat(...)` with `reviewer_temperature`
+   (default 0.3). Returns JSON: `topic`, `has_errors`, `errors[]`.
+7. **Parse & normalize** the JSON. Each error gets `category`, `severity`
+   (from `type`/`severity`), `original`, `corrected`, German + English
+   explanations. Malformed entries are skipped; a missing category becomes
+   `other`. Any parsed error forces `has_errors = true`.
+8. **Cold-start context**: if the in-memory history is empty (e.g. after a
+   restart), fetch the 3 most recent exchanges from Chroma so the bot isn't
+   context-blind.
+9. **Converser prompt**: `build_converser_prompt(...)` = converser system prompt +
+   retrieved context + (only if errors) the reviewer analysis + full history +
+   your message.
+10. **Converser LLM call** with `converser_temperature` (default 0.7) → reply.
+11. **Store in memory**: `memory.add_exchange(...)` embeds and writes the pair to
+    Chroma.
+12. **Analytics write**: `record_exchange(...)` does one transaction — the
+    `exchanges` row, its `errors`, and its `llm_calls` (reviewer + converser).
+    Then `mark_proactive_replied(...)` links a pending nudge if appropriate.
+13. **Update in-memory history** (append user + assistant, trim to last 20).
+14. Return the reply; `bot.py` sends it to Telegram.
+
+If any step throws, `bot.py` logs it and sends a friendly apology — the user
+never sees a stack trace.
+
+### 4.4 Proactive message loop (`app/scheduler.py`)
+
+- At startup, `setup_scheduler` schedules `send_proactive_message` **once, in 5s**.
+- `send_proactive_message`:
+  1. Load `chat_id` from `chat_id.txt` (single-chat by design). If missing, skip.
+  2. If outside waking hours, reschedule in 30 minutes and return.
+  3. `conversation_manager.generate_topic()` → a fresh German topic (avoids
+     recent topics).
+  4. Send it to Telegram.
+  5. Record it in `proactive_messages` (if analytics on).
+  6. Reschedule itself for a **random 60–240 minutes** later.
+- The loop is continuous: each run schedules the next.
+
+---
+
+## 5. Concepts explained
+
+### 5.1 Docker
+
+**What it is:** a tool that packages an application **plus its entire runtime
+environment** (Python version, system libraries, dependencies) into a single
+portable **image**. Running that image produces a **container**.
+
+**Why it exists:** to solve "it works on my machine." The same image behaves the
+same on your Windows laptop, the Mint laptop, and a VPS. Without it, every
+machine needs Python 3.10, `onnxruntime`'s system libs, matching package
+versions, etc., installed by hand.
+
+**Why this project uses it:** the deployment target is a VPS. Docker guarantees
+the server runs exactly what you tested locally, and `docker compose` runs the
+bot **and** the database together with one command. It's also an explicit
+learning goal of the project.
+
+**Core vocabulary:**
+- **Image** — a frozen, read-only snapshot built from a `Dockerfile` (a recipe).
+- **Container** — a running instance of an image. Disposable; its internal
+  filesystem resets when recreated.
+- **Volume** — persistent storage that lives *outside* containers so data
+  survives rebuilds. (Details in §5.3.)
+- **Network** — a private virtual network; containers on it reach each other by
+  service name (Docker provides DNS).
+- **Registry** — where images are stored/shared (Docker Hub, GitHub Container
+  Registry). `postgres:16-alpine` is pulled from a registry.
+
+### 5.2 Images vs containers vs volumes
+
+Think: **image = class**, **container = object**, **volume = a filing cabinet
+that outlives the object**.
+
+- Containers are meant to be replaced freely. If a container is deleted and
+  recreated, anything written only inside it is lost.
+- A **volume** is mounted at a path inside the container but stored on the host,
+  so its contents persist across container recreation. This is why Postgres data
+  (`/var/lib/postgresql/data`) and the embedding model cache get volumes.
+- `docker compose down` stops/removes containers but **keeps** named volumes.
+  `docker compose down -v` also deletes volumes (wipes data).
+
+### 5.3 Dockerfile vs docker-compose (they are different things)
+
+| | `Dockerfile` | `docker-compose.yml` |
+| --- | --- | --- |
+| Purpose | Build **one image** | Run a **multi-container stack** |
+| Scope | One container | Many containers + network + volumes |
+| Analogy | Recipe for one dish | The whole dinner menu/plan |
+| Needed for the DB? | No — `postgres` has an official image | Yes, to run DB + bot together |
+
+You need **both** eventually: a `Dockerfile` to package the bot (Phase 2B, not
+written yet), and `docker-compose.yml` to run `bot` + `db` together. These files
+are **configuration**, not daily-edited code — they change only when you add a
+dependency, add a service, or change runtime config. Changing Python code does
+**not** require editing them; you rebuild instead.
+
+### 5.4 `docker-compose.yml` field by field
+
+Current file (`db` service):
+
+- **`services:`** — the containers to run. Each key is one service.
+- **`db:`** — the service name; also its hostname on the Docker network. Inside
+  Compose, the bot reaches Postgres at host `db`, not `localhost`.
+- **`image: postgres:16-alpine`** — use a prebuilt image (`postgres` repo, tag
+  `16-alpine`). You don't write a Dockerfile for the DB.
+- **`restart: unless-stopped`** — auto-restart on crash/reboot, unless you
+  deliberately stop it.
+- **`environment:`** — env vars inside the container.
+  `${POSTGRES_USER:-language_buddy}` is **Compose substitution**: use
+  `POSTGRES_USER` from the shell/`.env`, else fall back to the default after
+  `:-`.
+- **`ports: "127.0.0.1:5432:5432"`** — `HOST_IP:HOST_PORT:CONTAINER_PORT`. The
+  `127.0.0.1` prefix exposes the DB **only to your machine**, not the LAN or
+  internet. On a server you'd typically remove `ports` entirely so only other
+  Compose services can reach Postgres.
+- **`volumes: postgres_data:/var/lib/postgresql/data`** — a **named volume**
+  mounted at Postgres's data directory, making data persistent.
+- **`healthcheck:`** — runs `pg_isready` to decide if Postgres is truly ready,
+  not just started. Fields: `test` (command), `interval` (5s), `timeout` (3s),
+  `retries` (10). Phase 2B will use `depends_on: db: condition: service_healthy`
+  so the bot waits for a ready DB.
+
+### 5.5 Why `volumes: postgres_data:` is blank
+
+The **top-level `volumes:` block is a declaration**, not the contents. Writing
+
+```yaml
+volumes:
+  postgres_data:
+```
+
+means "a named volume called `postgres_data` exists; use the default local
+driver." Docker picks the host location itself (under its data dir). You only
+put config there (e.g. `driver`, `driver_opts`) if you need something special;
+for a normal local volume there's nothing to configure. It's effectively an
+empty mapping (`{}`).
+
+Why declare it at all? Because the service references `postgres_data` by name;
+the top-level declaration tells Compose "this is a managed named volume," not a
+relative host folder path. Contrast with a **bind mount**, which *does* name a
+host path (`./chroma_data:/app/chroma_data`).
+
+### 5.6 Postgres vs SQL vs SQLite
+
+Three different words people mix up:
+- **SQL** — the *language* for querying relational databases (standard, like
+  English).
+- **Postgres (PostgreSQL)** — a *database server/engine* that speaks SQL. Runs
+  as a service; clients connect over the network.
+- **SQLite** — another SQL implementation: embedded, no server, stores
+  everything in one portable `.db` file.
+
+So the schema being "just SQL" is correct — **Postgres is not a different
+paradigm, it's an engine that runs SQL**. The Postgres-specific parts of this
+project are:
+- The **server model**: Postgres runs in the `db` container and the bot connects
+  over TCP (port 5432), rather than opening a single file.
+- **Dialect**: `BIGINT GENERATED ALWAYS AS IDENTITY`, `TIMESTAMPTZ`, `now()`,
+  `REFERENCES ... ON DELETE CASCADE`, partial indexes, `RETURNING id`.
+- **Plumbing**: the `psycopg` driver and `ConnectionPool` in `app/db.py`.
+
+The storage is a directory inside the container's volume, not a single `.db`
+file you can copy around.
+
+### 5.7 Why Postgres (and not SQLite) here
+
+- The project's learning goal includes real backend ops (roles, backups,
+  migrations) and it opens a path to `pgvector` later (which could replace
+  ChromaDB).
+- SQLite would be perfectly sufficient for one user, but teaches less and is
+  less representative of what a deployed backend looks like.
+- The database is **optional** for the bot: if `DATABASE_URL` is unset, the bot
+  runs without analytics.
+
+### 5.8 `.env`, `config.py`, and `paths.py`
+
+These three are **data → reader → helper**:
+
+- **`.env`** — a flat `KEY=value` file of per-machine **data/secrets**
+  (Telegram token, LLM key, DB URL). Never committed (gitignored). Agents are
+  denied access to it in `opencode.json`.
+- **`app/config.py`** — the **code** that reads `.env` via `pydantic-settings`,
+  validates types, applies defaults, and exposes one typed `settings` object.
+  It is the only module that reads `.env`; everyone else imports `settings`.
+- **`app/paths.py`** — a tiny **helper on top of `settings`**: turns
+  `settings.data_dir` into a `Path`, creates the directory if missing, and returns
+  file locations with `data_path("bot.log")`. It centralizes "where do mutable
+  files live" and honors `DATA_DIR` (important for Docker volumes).
+
+#### How pydantic `Settings` actually works (the "why redefine it?" question)
+
+The class body is **not** the values — it's the **schema**: which keys exist,
+their **types**, and their **defaults**.
+
+```python
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    telegram_token: str            # required (no default)
+    llm_model: str = "openai/gpt-oss-20b"   # default if absent
+    session_gap_minutes: int = 15  # coerced from the string "15"
+```
+
+When `settings = Settings()` runs (at import time):
+
+1. pydantic-settings reads `model_config` to learn **where** to look
+   (`env_file=".env"`). `model_config` is **loader configuration**, not data.
+2. It loads `.env` into key/value text pairs.
+3. For each declared **field**, it looks up the matching env var
+   (**case-insensitive** by default): field `telegram_token` ← `TELEGRAM_TOKEN`.
+4. It **coerces/validates** the text to the declared type (e.g. `"15"` → `15`).
+   Invalid values raise an error at startup.
+5. Missing key → use the declared default. Missing **required** key (no default)
+   → validation error.
+6. Result is a normal object: access values as `settings.telegram_token`,
+   `settings.llm_model`, etc. The literals in the class are **fallbacks**, not
+   live config.
+
+Why not `model_config.attribute`? `model_config` configures *how loading works*
+(env file, encoding, extra-key handling). It never holds your values. Values live
+on the instance: `settings.<field>`.
+
+Why the name overlap with `.env`? `.env` is **untyped text**; pydantic has no
+way to know which keys you want, their types, which are required, or what the
+defaults should be. The class is the **contract**; `.env` is the **data**; the
+overlapping names are the binding. `extra="ignore"` is what lets `.env` contain
+Compose-only keys like `POSTGRES_*` without failing.
+
+### 5.9 `paths.py` / `DATA_DIR` and why it matters for Docker
+
+`DATA_DIR` defaults to `.` (the **current working directory**) and is used for
+all mutable files:
+
+- `chroma_data/` (vector memory)
+- `chat_id.txt` (scheduler target chat)
+- `bot.log` (logs)
+
+Because these are cwd-relative, running `python -m app.bot` from the project
+root keeps them at the root. In Docker, you'll set `DATA_DIR` to a mounted volume
+path so this data survives container rebuilds. `schema.sql`, by contrast, is
+**code-adjacent** (found via `Path(__file__)`), so it lives next to `db.py`.
+
+### 5.10 RAG, embeddings, vector databases, Chroma, FastEmbed
+
+**RAG = Retrieval-Augmented Generation.** Instead of relying only on the LLM's
+trained knowledge or the current chat, you **retrieve relevant past text** and
+feed it into the prompt as context. Here, past exchanges are recalled
+semantically to inform replies and avoid topic repetition.
+
+**Embedding** = turning text into a list of numbers (a vector) such that
+semantically similar texts get similar vectors. This project uses
+**FastEmbed** with the model `BAAI/bge-small-en-v1.5` to produce them.
+
+**Vector database** = a store optimized to answer "which stored vectors are
+closest to this query vector?" (similarity search), rather than exact matches or
+`GROUP BY` aggregations. This project uses **ChromaDB** (persistent local store)
+with **cosine** distance.
+
+**How it works here** (`app/memory_store.py`):
+- `add_exchange(...)` embeds `"User: …\nBot: …"` and stores it in the Chroma
+  collection `conversations` with metadata (timestamp, topic, texts).
+- `search_similar(query)` embeds your new message and asks Chroma for the
+  nearest stored exchanges (default top-k = 5, `RAG_TOP_K`).
+- `get_recent_exchanges(limit)` returns the newest stored exchanges. **Gotcha:**
+  Chroma's `get(limit=…)` has no ordering guarantee, so the code fetches all,
+  sorts by timestamp descending, then slices. Fine at single-user scale.
+- Chroma persists under `DATA_DIR/chroma_data/`, so memory survives restarts
+  even though the in-memory chat history does not.
+
+**Why both Postgres and Chroma?** Different jobs: SQL for exact/chronological
+analytics (`GROUP BY`, joins, ordering), vectors for semantic similarity. The
+same content is stored twice on purpose (a deliberate double-write).
+
+### 5.11 LLMs: reviewer, converser, topic; prompts, JSON, tokens, temperature
+
+**Two-stage pipeline per message:**
+- **Reviewer** (`reviewer_temperature` ≈ 0.3, lower = more deterministic):
+  analyzes your German, returns **JSON** with `topic`, `has_errors`, and an
+  `errors[]` array. Each error has `original`, `corrected`, `type`
+  (minor/major), `category` (articles/verb_conjugation/case/word_order/
+  preposition/vocabulary/spelling/other), and German/English explanations.
+  It sees the last ~6 messages for context.
+- **Converser** (`converser_temperature` ≈ 0.7, more natural): writes the reply.
+  It gets retrieved memory, the recent history, and — **only when there are
+  errors** — the reviewer's analysis, so it can weave in corrections. It sees up
+  to 20 messages.
+
+**Topic generator** (temperature 0.8): produces one German topic sentence for
+proactive nudges, told to avoid recent topics.
+
+**Prompts** (`app/prompts.py`) are just strings; the builders assemble a list of
+`{"role": ..., "content": ...}` messages. `REVIEWER_SYSTEM`/`CONVERSER_SYSTEM`
+are f-string templates that insert your `GERMAN_LEVEL`.
+
+**Tokens** are chunks of text the model reads (input) and writes (output);
+`llm_calls` records them for cost/usage analytics. **Temperature** controls
+randomness: low = focused, high = creative/varied.
+
+**Provider abstraction** (`app/llm_client.py`): both providers implement the
+same `LLMClient` interface (`chat`/`async_chat`), so the rest of the app doesn't
+care which is used. Note the intentional difference:
+- `GroqClient` uses OpenAI's newer **`responses` API** (`input=`/`instructions=`).
+- `OpenAIClient` uses **`chat.completions`**.
+Do not "unify" them unless intentional.
+
+### 5.12 Async, `asyncio.to_thread`, and connection pooling
+
+The bot is **asynchronous**: Telegram and HTTP calls are `async`, so while waiting
+on the network the program can handle other work. The main coroutine is
+`process_message`.
+
+Two LLM calls per message are made **sequentially** (reviewer must finish before
+the converser uses its output), each `await`ed.
+
+**psycopg is synchronous**, so `AnalyticsStore`'s public methods are `async` but
+delegate the blocking work to a thread via `asyncio.to_thread(...)`. This keeps
+the event loop responsive. Analytics failures are caught and logged as warnings
+so a DB problem never blocks a reply.
+
+**Connection pooling**: opening a new database connection per query is slow. A
+`ConnectionPool` (min 1, max 4) keeps a few connections ready and reuses them.
+If Postgres goes down and returns, the pool reconnects.
+
+### 5.13 Telegram: polling vs webhook
+
+Set by `BOT_MODE`:
+- **Polling** (default locally): the bot repeatedly asks Telegram "any new
+  messages?" (`getUpdates`). Simple; no public URL needed.
+- **Webhook** (planned for the VPS): Telegram **posts** updates to your HTTPS
+  endpoint. More efficient and production-appropriate, but Telegram **requires
+  HTTPS**, so it needs a domain and a reverse proxy (Caddy) in front. The bot
+  uses the bot token as a secret URL path.
+
+### 5.14 Scheduler, job queue, timezone
+
+`python-telegram-bot[job-queue]` provides `Application.job_queue` for timed jobs.
+`schedule_next` uses `run_once(..., delay_seconds, name="proactive_message")` and
+each run schedules the next. Delays: first run 5s; normally a random
+`SCHEDULE_MIN_INTERVAL_MINUTES`–`SCHEDULE_MAX_INTERVAL_MINUTES` (60–240);
+outside waking hours, 30 minutes.
+
+`is_waking_hours()` uses `ZoneInfo(settings.timezone)` (default
+`Europe/Berlin`) so the window (default 9–22) matches the owner's wall clock
+regardless of server timezone. On Windows, `tzdata` is required for `zoneinfo`.
+
+### 5.15 Sessions heuristic & nudge linking
+
+**Sessions**: Telegram gives no "session start/end" events. So the project infers
+them: if the gap since the last activity exceeds `SESSION_GAP_MINUTES` (default
+15), a new `sessions` row starts; otherwise `last_activity_at` is refreshed.
+This enables "session count/length" and activity/streak analytics — an inference,
+not literal wall-clock tracking.
+
+**Nudge linking**: when the bot sends a proactive message, it inserts a
+`proactive_messages` row. When you next reply, `mark_proactive_replied` credits a
+nudge only if it is the latest unreplied one sent before your reply **and** no
+exchange exists after its `sent_at`. This avoids falsely crediting an ignored
+nudge to a later unrelated message.
+
+### 5.16 Database indexes (primary, composite, partial)
+
+An **index** is like a book's index: it lets the DB jump to relevant rows
+instead of scanning everything. **Primary keys** give you one index on `id`, but
+real queries filter/sort on other columns (`chat_id`, `created_at`, `category`,
+`role`), which need their own indexes.
+
+- **Composite index** `(chat_id, created_at DESC)`: column **order matters**;
+  optimized for "this chat, newest first." Also helps queries on `chat_id`
+  alone (leftmost prefix), but not on `created_at` alone.
+- **Partial index** `(chat_id) WHERE replied_at IS NULL`: indexes only unreplied
+  nudges — the common query — so it's smaller/faster.
+- **Cost**: indexes speed reads but add a little write cost and disk. Negligible
+  at this scale; added for correctness of intent and habit.
+- **Foreign keys** (`exchange_id` → `exchanges.id`) enforce referential
+  integrity. `ON DELETE CASCADE` deletes child rows (errors, llm_calls) when
+  their exchange is deleted; `ON DELETE SET NULL` (sessions, proactive) keeps the
+  child but clears the link.
+
+### 5.17 Reverse proxy, HTTPS, Caddy (planned, Phase 3)
+
+A **reverse proxy** sits in front of your app, terminating public HTTPS and
+forwarding to your private service. Planned topology:
+`Caddy (443 public) → bot container (8443 private)`. **Caddy** is chosen because
+it obtains and renews HTTPS certificates automatically with a tiny config.
+This is what makes webhook mode possible (Telegram requires HTTPS).
+
+### 5.18 Provider-agnosticism
+
+Any deploy artifact (Docker, docs) should not hard-code one vendor, so others can
+self-host on any VPS/Docker host. The LLM provider is chosen via `LLM_PROVIDER`
+(`groq`/`openai`); swap keys/model in config, not code.
+
+---
+
+## 6. The database (tables & data model)
+
+Applied at `AnalyticsStore` startup from `app/schema.sql`. All `CREATE … IF NOT
+EXISTS` (idempotent: safe to re-run; but it **does not alter** existing tables —
+schema changes need a migration or dropping the dev volume).
+
+| Table | One row per… | Key columns | Purpose |
+| --- | --- | --- | --- |
+| `sessions` | conversation session (gap heuristic) | `chat_id`, `started_at`, `last_activity_at` | Session count/length, streaks |
+| `exchanges` | user message + bot reply pair | `session_id`, `user_message`, `bot_reply`, `topic`, `has_errors`, `latency_ms`, `created_at` | Core conversation log |
+| `errors` | individual mistake in an exchange | `exchange_id`, `category`, `severity`, `original`, `corrected`, German/English explanations | Mistake tracking by type/severity |
+| `llm_calls` | one LLM API call | `exchange_id`, `role` (reviewer/converser/topic), `model`, `input_tokens`, `output_tokens`, `latency_ms` | Cost/performance analytics |
+| `proactive_messages` | one scheduled nudge | `topic_text`, `sent_at`, `replied_at`, `reply_exchange_id` | Nudge effectiveness (sent vs replied) |
+
+Notes:
+- IDs use `BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`.
+- Timestamps are `TIMESTAMPTZ` stored in UTC.
+- `exchanges.session_id`, `errors.exchange_id`, etc. are foreign keys with
+  `CASCADE`/`SET NULL` as appropriate.
+- `llm_calls.exchange_id` is nullable because topic-generation calls aren't tied
+  to an exchange.
+
+---
+
+## 7. Configuration reference
+
+Loaded by `app/config.py` from `.env` (copy `.env.example`). Highlights:
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `TELEGRAM_TOKEN` | Bot token from @BotFather | required |
+| `LLM_PROVIDER` | `groq` or `openai` | `groq` |
+| `LLM_MODEL` | Model id | `openai/gpt-oss-20b` |
+| `LLM_API_KEY` | Provider API key | required |
+| `LLM_BASE_URL` | Provider base URL | Groq URL |
+| `GERMAN_LEVEL` | Level injected into prompts | `A1-A2` |
+| `RAG_TOP_K` | Similar exchanges retrieved | `5` |
+| `RAG_COLLECTION_NAME` | Chroma collection name | `conversations` |
+| `EMBEDDING_MODEL` | FastEmbed model | `BAAI/bge-small-en-v1.5` |
+| `TIMEZONE` | Waking-hours timezone | `Europe/Berlin` |
+| `DATA_DIR` | Root for mutable files | `.` |
+| `DATABASE_URL` | Postgres DSN; unset = analytics off | unset |
+| `SESSION_GAP_MINUTES` | New-session gap threshold | `15` |
+| `SCHEDULE_START_HOUR` / `END_HOUR` | Waking hours | `9` / `22` |
+| `SCHEDULE_MIN/MAX_INTERVAL_MINUTES` | Proactive interval | `60` / `240` |
+| `BOT_MODE` | `polling` / `webhook` | `polling` |
+| `WEBHOOK_URL` / `WEBHOOK_PORT` | Webhook config | unset / `8443` |
+| `REVIEWER_MODEL` / `REVIEWER_TEMPERATURE` | Reviewer overrides | unset / `0.3` |
+| `CONVERSER_TEMPERATURE` | Converser creativity | `0.7` |
+| `POSTGRES_USER/PASSWORD/DB` | Compose only (ignored by app) | `language_buddy` |
+
+Reminder: **never** read/write `.env` directly (agents are denied it). Change
+`.env.example` and ask the owner to apply changes to `.env`.
+
+---
+
+## 8. Running it locally
+
+```powershell
+# Windows (PowerShell), from the project root
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+# copy .env.example to .env and fill TELEGRAM_TOKEN + LLM_API_KEY
+docker compose up -d db          # Postgres for analytics (needs Docker)
+python -m app.bot                 # polling mode by default
+```
+
+Or double-click `run_bot.cmd` on Windows; on Linux Mint use `./run_bot.sh`
+(after `source .venv/bin/activate`).
+
+Analytics is optional: with `DATABASE_URL` unset, the bot runs without it. If
+set but Postgres is unreachable **at startup**, it fails fast; runtime DB
+failures only log warnings.
+
+First run downloads the embedding model (~80 MB) via FastEmbed.
+
+---
+
+## 9. How Docker is used to deploy
+
+The end goal: run this on a VPS with Docker, exposing only HTTPS via Caddy.
+
+1. **Write a `Dockerfile`** (Phase 2B, not yet written): base
+   `python:3.10-slim` + `libgomp1` (needed by onnxruntime), copy the code,
+   `pip install -r requirements.txt`, set `CMD ["python", "-m", "app.bot"]`.
+   Build the image with `docker build`.
+2. **Run the stack with Compose**: add a `bot` service (`build: .`,
+   `depends_on: db healthy`) alongside `db`. `docker compose up` runs both
+   exactly as production will.
+3. **Get the image onto the server**: simplest is to clone the repo there and
+   `docker compose up -d --build`. Alternative: push to a registry and pull.
+4. **Run detached**: `docker compose up -d`; `restart: unless-stopped` keeps it
+   alive across reboots/crashes.
+5. **Front it with Caddy** (Phase 3): `Caddy (443 public) → bot (8443 private)`,
+   set `BOT_MODE=webhook`, `WEBHOOK_URL=https://<domain>`, register the webhook.
+6. **Persist data**: volumes for Postgres, `DATA_DIR`, and the embedding model
+   cache so rebuilds don't lose history or re-download the model.
+7. **Operate**: `docker compose logs -f`, `docker compose ps`,
+   `docker compose exec db psql -U language_buddy -d language_buddy`.
+
+Mental model: **image = shippable artifact**, **compose = the stack as code**,
+**volumes = what must survive**, **reverse proxy = the safe front door**.
+
+---
+
+## 10. Design decisions & why
+
+| Decision | Choice | Why |
+| --- | --- | --- |
+| Deploy target | VPS + Docker | Learning backend; cheap; portable |
+| Telegram mode | Webhook (production) | More backend learning; needs HTTPS |
+| Reverse proxy | Caddy | Automatic HTTPS/cert renewal, tiny config |
+| Timezone | `Europe/Berlin` | Owner's wall clock; set `TZ` in container |
+| Analytics DB | Postgres | Learning goal; opens `pgvector` path |
+| Capture timing | Now, dashboard later | Accumulate history from day one |
+| Dashboard tech | Streamlit (planned) | Pure Python, fastest to build |
+| Data split | Postgres = analytics; Chroma = similarity | Each tool for its strength |
+| Package layout | `app/` package, `python -m app.bot` | Clean imports, Docker-friendly |
+| Config | pydantic-settings from `.env` | Typed, validated, defaults, secrets separated |
+
+---
+
+## 11. Known limitations & gotchas
+
+- **In-memory chat history dies on restart** (Chroma persists; Postgres persists).
+  Cold-start pulls a few recent exchanges from Chroma to compensate.
+- **Embedding model is English-focused** (`bge-small-en`) while content is mostly
+  German — a known quality limitation.
+- **Single chat only**: `chat_id.txt` holds one target chat (personal scale).
+- **No migrations yet**: `schema.sql` only creates missing objects; it won't
+  alter existing tables. Adding columns requires manual SQL/Alembic or dropping
+  the dev volume.
+- **`get(limit=…)` has no ordering guarantee** in Chroma — always sort client-side
+  for "recent."
+- **Groq retires models**: `llama-3.1-8b-instant` is gone; default is
+  `openai/gpt-oss-20b`. If a model 404s, list models and update `LLM_MODEL`.
+- **Token-normalization differences**: Groq Responses (`input/output_tokens`) vs
+  OpenAI Chat Completions (`prompt/completion_tokens`).
+- **Logs can leak the bot token**: `httpx` logs full Telegram URLs in `bot.log`
+  (gitignored). Never paste log excerpts publicly without redacting.
+- **Windows symlink warnings** from Hugging Face/FastEmbed cache are harmless.
+- **Docker not always running** locally: with `DATABASE_URL` set, startup fails
+  fast until `docker compose up -d db` succeeds.
+
+---
+
+## 12. Glossary
+
+- **API** — how one program calls another (here: Telegram's and the LLM's HTTP APIs).
+- **Async / `asyncio`** — cooperative concurrency; while awaiting I/O, other work runs.
+- **Bind mount** — mounting a specific host folder into a container.
+- **Connection pool** — a small set of reusable DB connections.
+- **Container** — a running instance of an image.
+- **Cosine distance** — a similarity measure between vectors (used by Chroma).
+- **Embedding** — numeric-vector representation of text capturing meaning.
+- **Foreign key** — a column referencing another table's primary key.
+- **Healthcheck** — a command used to decide if a container is ready.
+- **HTTPS** — encrypted HTTP; required by Telegram webhooks.
+- **Idempotent** — safe to run repeatedly with the same effect.
+- **Image (Docker)** — a frozen, read-only app+environment snapshot.
+- **Index (DB)** — a lookup structure that speeds up queries.
+- **LLM** — Large Language Model (e.g. via Groq/OpenAI).
+- **Migration** — a versioned, automated schema change.
+- **Named volume** — Docker-managed persistent storage.
+- **Partial index** — an index covering only rows matching a condition.
+- **Polling / webhook** — two ways a bot receives Telegram updates.
+- **Prompt** — the text/instructions sent to an LLM.
+- **psycopg** — the Python driver for Postgres.
+- **RAG** — Retrieval-Augmented Generation; feed retrieved context into the prompt.
+- **Reverse proxy** — a front server that terminates HTTPS and forwards to the app.
+- **Session (here)** — a run of activity inferred from message gaps.
+- **SQL / Postgres / SQLite** — language / server engine / embedded engine.
+- **Temperature** — LLM randomness dial.
+- **Token** — a chunk of text; used for LLM input/output and cost.
+- **Vector database** — a store optimized for similarity search over embeddings.
+- **Volume** — persistent storage that outlives containers.
+- **Waking hours** — the 9–22 window (timezone-aware) for proactive messages.
+
+---
+
+## 13. Questions & Answers log
+
+Each entry: the question the owner asked, and where the answer lives. New
+questions must be appended here (and their answers folded into the doc).
+
+| # | Question | Answered in |
+| --- | --- | --- |
+| 1 | What is Docker for, why did we add it, how is it used to deploy? | §5.1, §9 |
+| 2 | Walk through each `docker-compose.yml` term. | §5.4 |
+| 3 | Why is `volumes: postgres_data:` blank? | §5.5 |
+| 4 | Do we need a separate Dockerfile, or is compose enough? What's the difference? | §5.3 |
+| 5 | Is Docker set-once-and-forget, or constantly revisited? | §5.3 (last paragraphs) |
+| 6 | How does the bot connect to the DB inside Docker? | §4.1, §5.4 |
+| 7 | Why does the embedding cache need its own volume? | §5.2, §9 |
+| 8 | The schema looks like plain SQL — where's Postgres? Is it added later? | §5.6, §5.7 |
+| 9 | How are `.env`, `config.py`, and `paths.py` connected? Why both `.env` and paths? | §5.8, §5.9 |
+| 10 | Why does `Settings` redefine things already in `.env`? Why not `model_config.attribute`? How does pydantic Settings work? | §5.8 (sub-section) |
+| 11 | How does the bot work overall; how do the files connect; one exchange flow? | §3, §4 |
+| 12 | How should the repo be organized into folders? | §3, `docs/TIMELINE.md` (repo reorg) |
+
+If anything here is still unclear, that means the doc needs expanding — note it
+and update the relevant section.
+
+---
+
+## 14. What's not covered yet (deferred topics)
+
+These are intentionally not explained in depth yet because they aren't built or
+finalized. When implemented, add a detailed section (what it is, tools, how it
+works) and update this list:
+
+- **`Dockerfile` internals** for the bot (Phase 2B) — base image, `.dockerignore`,
+  layer caching, embedding-cache volume.
+- **Caddy / HTTPS / webhook registration** (Phase 3) — reverse-proxy config,
+  certificates, `getWebhookInfo`.
+- **VPS provisioning & deployment runbook** (Phase 4) — firewall, SSH, backups.
+- **Streamlit analytics dashboard** (Phase 5) — SQL views for streaks, error
+  rates, nudge effectiveness.
+- **Schema migrations (Alembic)** — versioned schema changes.
+- **`pgvector` consolidation** — replacing ChromaDB with vectors inside Postgres.
+- **Testing/lint/typecheck tooling** — none yet by design.

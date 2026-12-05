@@ -59,3 +59,5 @@ All configuration (LLM model, difficulty level, schedule times/intervals, bot mo
 ## For developers
 
 Everything a developer/agent needs (architecture, conventions, gotchas, roadmap) is in [`AGENTS.md`](AGENTS.md).
+
+For a plain-language explainer of how the pieces fit together and the concepts behind them (Docker, Postgres, RAG, vector databases, LLMs, async, and more), see the project wiki: [`docs/PROJECT_GUIDE.md`](docs/PROJECT_GUIDE.md).
