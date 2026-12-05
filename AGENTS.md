@@ -37,23 +37,22 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 
 | File | Role |
 | --- | --- |
-| `bot.py` | Telegram entrypoint (`python bot.py`). Sets up handlers, `conversation_manager`, scheduler. Stores manager in `app.bot_data` for the scheduler. |
-| `conversation.py` | `ConversationManager`: `process_message()` (reviewer → converser → store), `generate_topic()`, `clear_history()`. In-memory per-chat history, last 20 messages. |
-| `scheduler.py` | Proactive-message job: `save_chat_id`/`load_chat_id` (via `chat_id.txt`), `send_proactive_message`, `schedule_next`, `setup_scheduler`. |
-| `llm_client.py` | `LLMClient` ABC + `GroqClient`/`OpenAIClient` + `get_llm_client()` factory. |
-| `memory_store.py` | `MemoryStore`: ChromaDB collection + embedding; `add_exchange`, `search_similar`, `get_recent_exchanges`, `count`. |
-| `db.py` | `AnalyticsStore`: Postgres pool; sessions (gap heuristic), exchanges + errors + `llm_calls`, proactive rows, reply linking. |
-| `schema.sql` | Idempotent `CREATE TABLE/INDEX IF NOT EXISTS` applied at `AnalyticsStore` startup. |
-| `paths.py` | `DATA_DIR` + `data_path()` helper; all mutable files (`chroma_data/`, `chat_id.txt`, `bot.log`) resolve through it. |
+| `app/bot.py` | Telegram entrypoint (`python -m app.bot`). Sets up handlers, `conversation_manager`, scheduler. Stores manager in `app.bot_data` for the scheduler. |
+| `app/conversation.py` | `ConversationManager`: `process_message()` (reviewer → converser → store), `generate_topic()`, `clear_history()`. In-memory per-chat history, last 20 messages. |
+| `app/scheduler.py` | Proactive-message job: `save_chat_id`/`load_chat_id` (via `chat_id.txt`), `send_proactive_message`, `schedule_next`, `setup_scheduler`. |
+| `app/llm_client.py` | `LLMClient` ABC + `GroqClient`/`OpenAIClient` + `get_llm_client()` factory. |
+| `app/memory_store.py` | `MemoryStore`: ChromaDB collection + embedding; `add_exchange`, `search_similar`, `get_recent_exchanges`, `count`. |
+| `app/db.py` | `AnalyticsStore`: Postgres pool; sessions (gap heuristic), exchanges + errors + `llm_calls`, proactive rows, reply linking. |
+| `app/schema.sql` | Idempotent `CREATE TABLE/INDEX IF NOT EXISTS` applied at `AnalyticsStore` startup. Lives next to `db.py`. |
+| `app/paths.py` | `DATA_DIR` + `data_path()` helper; all mutable files (`chroma_data/`, `chat_id.txt`, `bot.log`) resolve through it. |
+| `app/prompts.py` | `REVIEWER_SYSTEM` (now includes error `category`), `CONVERSER_SYSTEM`, `TOPIC_GENERATOR` + prompt builders. |
+| `app/config.py` | `Settings` (pydantic-settings), reads `.env`, ignores extra keys shared with Compose. |
 | `docker-compose.yml` | Local `db` service (Postgres 16, `127.0.0.1:5432`, named volume, healthcheck). Bot service comes in Phase 2B. |
-| `prompts.py` | `REVIEWER_SYSTEM` (now includes error `category`), `CONVERSER_SYSTEM`, `TOPIC_GENERATOR` + prompt builders. |
-| `config.py` | `Settings` (pydantic-settings), reads `.env`, ignores extra keys shared with Compose. |
-| `dummy.py` | Scratch script for testing the Groq API directly. Not part of the app. |
-| `run_bot.sh` | Linux launcher (`exec .venv/bin/python bot.py`). Fails fast with a clear error if `.venv` is missing. |
-| `run_bot.ps1` | Windows launcher (same idea, via `.venv\Scripts\python.exe`). |
+| `run_bot.sh` | Linux launcher (`exec .venv/bin/python -m app.bot`). Fails fast with a clear error if `.venv` is missing. |
+| `run_bot.ps1` | Windows launcher (same idea, via `.venv\Scripts\python.exe -m app.bot`). |
 | `run_bot.cmd` | Double-clickable trampoline for Windows: calls `run_bot.ps1` with `-ExecutionPolicy Bypass`, pauses on failure so the window doesn't vanish. |
 | `.env.example` | Template for config (copy to `.env`). |
-| `TIMELINE.md` | Full project history, decisions, phase-by-phase plan, analytics design, consolidated gotchas. Read this after a long break. |
+| `docs/TIMELINE.md` | Full project history, decisions, phase-by-phase plan, analytics design, consolidated gotchas. Read this after a long break. |
 
 ## Running locally
 
@@ -63,7 +62,7 @@ python -m venv .venv
 pip install -r requirements.txt
 cp .env.example .env                # fill in TELEGRAM_TOKEN and LLM_API_KEY
 docker compose up -d db             # Postgres for analytics (requires Docker)
-python bot.py                       # starts in polling mode by default
+python -m app.bot                   # starts in polling mode by default
 ```
 
 Analytics is optional: if `DATABASE_URL` is unset the bot runs without it. If it is set but Postgres is unreachable **at startup**, the bot fails fast; runtime DB failures only log warnings.
@@ -78,12 +77,12 @@ Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PRO
 
 ## Conventions
 
-- Python 3.10+, plain modules (no package layout), stdlib + the deps in `requirements.txt`.
+- Python 3.10+, with application code in the `app/` package (run via `python -m app.bot` from the project root), stdlib + the deps in `requirements.txt`. Internal imports use `app.*`.
 - Keep code comment-light, match existing style.
 - Never commit secrets: `.env`, `chroma_data/`, `chat_id.txt`, `bot.log`, `.venv/` are gitignored.
 - **Never read or write `.env`** — opencode denies it in `opencode.json`. If a config change is needed, update `.env.example` and tell the owner to apply it to `.env` themselves.
 - Preserve provider-agnosticism in any deploy artifacts (Docker, docs) so others can self-host on any VPS/Docker host.
-- No test/lint/typecheck setup exists yet — don't invent one without asking the owner first. Run the bot manually to verify behavior (`python bot.py`, then talk to it in Telegram).
+- No test/lint/typecheck setup exists yet — don't invent one without asking the owner first. Run the bot manually to verify behavior (`python -m app.bot`, then talk to it in Telegram).
 
 ## Gotchas / watch-outs
 
@@ -105,9 +104,9 @@ Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PRO
 
 1. **Update this `AGENTS.md` file every time a major feature is added or an important bug is fixed.** Keep status, architecture, config, and gotchas accurate. Don't wait for the owner to ask.
 2. **Update `README.md` whenever a MAJOR feature or change is implemented** so the user-facing story stays current. (Minor fixes don't require a README change.)
-3. **Keep `TIMELINE.md` current** — update its status snapshot and roadmap as phases advance. It is the durable project memory across sessions/workstations.
+3. **Keep `docs/TIMELINE.md` current** — update its status snapshot and roadmap as phases advance. It is the durable project memory across sessions/workstations.
 
-## Roadmap (incremental) — full detail in `TIMELINE.md`
+## Roadmap (incremental) — full detail in `docs/TIMELINE.md`
 
 1. **Verify locally & tidy** — DONE: scheduler firing verified in polling mode; `get_recent_exchanges()` ordering fixed; `main.py` deleted; `run_bot.sh` fixed + `run_bot.ps1`/`.cmd` added; `requirements.txt` pinned. Still open: manual phone test of a real delivered topic after `/start`.
 2. **Analytics capture (Phase 2A)** — DONE: `schema.sql`, `db.py` `AnalyticsStore`, reviewer `category`, per-call token usage, `DATA_DIR`, `db` compose service, verified.

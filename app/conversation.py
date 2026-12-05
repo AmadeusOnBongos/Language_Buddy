@@ -2,11 +2,11 @@ import json
 import logging
 from time import perf_counter
 
-from config import settings
-from db import AnalyticsStore
-from llm_client import LLMClient, LLMResponse
-from memory_store import MemoryStore
-from prompts import build_converser_prompt, build_reviewer_prompt, build_topic_prompt
+from app.config import settings
+from app.db import AnalyticsStore
+from app.llm_client import LLMClient, LLMResponse
+from app.memory_store import MemoryStore
+from app.prompts import build_converser_prompt, build_reviewer_prompt, build_topic_prompt
 
 logger = logging.getLogger(__name__)
 

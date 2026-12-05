@@ -8,4 +8,4 @@ if (-not (Test-Path -LiteralPath $python)) {
   exit 1
 }
 
-& $python bot.py
+& $python -m app.bot

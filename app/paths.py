@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from config import settings
+from app.config import settings
 
 
 DATA_DIR = Path(settings.data_dir)

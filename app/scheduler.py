@@ -5,9 +5,9 @@ from zoneinfo import ZoneInfo
 
 from telegram.ext import ContextTypes
 
-from config import settings
-from conversation import ConversationManager
-from paths import data_path
+from app.config import settings
+from app.conversation import ConversationManager
+from app.paths import data_path
 
 logger = logging.getLogger(__name__)
 

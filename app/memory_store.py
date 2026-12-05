@@ -6,8 +6,8 @@ import chromadb
 from chromadb.config import Settings as ChromaSettings
 from fastembed import TextEmbedding
 
-from config import settings
-from paths import data_path
+from app.config import settings
+from app.paths import data_path
 
 
 class MemoryStore:

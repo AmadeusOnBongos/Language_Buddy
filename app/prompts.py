@@ -1,4 +1,4 @@
-from config import settings
+from app.config import settings
 
 LEVEL = settings.german_level
 

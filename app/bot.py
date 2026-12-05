@@ -3,13 +3,13 @@ import logging
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters
 
-from config import settings
-from conversation import ConversationManager
-from db import AnalyticsStore
-from llm_client import get_llm_client
-from memory_store import MemoryStore
-from paths import data_path
-from scheduler import save_chat_id, setup_scheduler
+from app.config import settings
+from app.conversation import ConversationManager
+from app.db import AnalyticsStore
+from app.llm_client import get_llm_client
+from app.memory_store import MemoryStore
+from app.paths import data_path
+from app.scheduler import save_chat_id, setup_scheduler
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",

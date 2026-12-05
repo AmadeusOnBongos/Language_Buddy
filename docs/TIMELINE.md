@@ -1,7 +1,7 @@
 # Language_Buddy — Project Timeline & Plan
 
-Last updated: 2026-11-14
-Branch: `main` · Working tree: Phase 2A uncommitted · Last commit: `8f28d3f project timeline`
+Last updated: 2026-12-05
+Branch: `main` · Phase 2A committed (`9c66608`) · repo reorganized into `app/` package (uncommitted)
 
 This file is the **self-contained project memory**. If you are returning after
 months, read this first, then `AGENTS.md` (fast architecture reference) and
@@ -83,7 +83,7 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
   returns 200.
 - **Docs**: `AGENTS.md` and `README.md` written/updated.
 
-### Phase 2A — Analytics capture (uncommitted)
+### Phase 2A — Analytics capture
 
 - **`docker-compose.yml`** — `db` service only: `postgres:16-alpine`, named
   `postgres_data` volume, `127.0.0.1:5432`, `pg_isready` healthcheck, creds from
@@ -117,6 +117,16 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
 - **Verified** — schema idempotency, session gap, ignored-nudge guard, aggregate
   queries, real Groq round-trip (article error captured with category), DB-down
   reply path, pool recovery, startup fail-fast.
+
+### Repo reorganization
+
+- Application code moved into the `app/` package; run via `python -m app.bot`.
+  Internal imports are now `app.*`.
+- `schema.sql` moved alongside `app/db.py` (still resolved via `Path(__file__)`).
+- `TIMELINE.md` moved to `docs/`; `AGENTS.md`/`README.md` stay at the root.
+- Removed the scratch `dummy.py`.
+- Launchers (`run_bot.*`) and docs updated to `python -m app.bot`. `.env` and
+  `DATA_DIR` stay cwd-relative, so no data file paths changed.
 
 ---
 
@@ -166,18 +176,18 @@ split recency into SQL.
 
 | File | Role |
 | --- | --- |
-| `bot.py` | Entrypoint; handlers, builds manager/store, `setup_scheduler`, polling/webhook |
-| `conversation.py` | `process_message` (reviewer→converser→store), `generate_topic`, `clear_history` |
-| `scheduler.py` | `chat_id.txt` persistence, `send_proactive_message`, `is_waking_hours`, `schedule_next` |
-| `llm_client.py` | `LLMResponse` + `GroqClient`/`OpenAIClient` + `get_llm_client()` |
-| `memory_store.py` | Chroma collection, embeddings, similarity, recent, count |
-| `db.py` | `AnalyticsStore`: sessions, exchanges, errors, `llm_calls`, proactive rows |
-| `schema.sql` | Idempotent schema applied at analytics startup |
-| `paths.py` | `DATA_DIR` + `data_path()` |
+| `app/bot.py` | Entrypoint; handlers, builds manager/store, `setup_scheduler`, polling/webhook |
+| `app/conversation.py` | `process_message` (reviewer→converser→store), `generate_topic`, `clear_history` |
+| `app/scheduler.py` | `chat_id.txt` persistence, `send_proactive_message`, `is_waking_hours`, `schedule_next` |
+| `app/llm_client.py` | `LLMResponse` + `GroqClient`/`OpenAIClient` + `get_llm_client()` |
+| `app/memory_store.py` | Chroma collection, embeddings, similarity, recent, count |
+| `app/db.py` | `AnalyticsStore`: sessions, exchanges, errors, `llm_calls`, proactive rows |
+| `app/schema.sql` | Idempotent schema applied at analytics startup |
+| `app/paths.py` | `DATA_DIR` + `data_path()` |
 | `docker-compose.yml` | Local `db` service (bot service in 2B) |
-| `prompts.py` | Reviewer/converser/topic prompts + builders |
-| `config.py` | `Settings` (ignores Compose-only `POSTGRES_*`) |
-| `run_bot.{sh,ps1,cmd}` | Launchers (`.venv`) |
+| `app/prompts.py` | Reviewer/converser/topic prompts + builders |
+| `app/config.py` | `Settings` (ignores Compose-only `POSTGRES_*`) |
+| `run_bot.{sh,ps1,cmd}` | Launchers (`.venv`, `python -m app.bot`) |
 | `AGENTS.md` / `README.md` | Agent guide / user guide |
 
 Reviewer `errors[]` used to be discarded; `conversation.py` now parses and
@@ -331,14 +341,14 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
 # Windows
 docker compose up -d db        # analytics DB (optional if DATABASE_URL unset)
 .\.venv\Scripts\Activate.ps1   # or just double-click run_bot.cmd
-python bot.py
+python -m app.bot
 ```
 
 ```bash
 # Linux Mint
 docker compose up -d db        # analytics DB (optional if DATABASE_URL unset)
 source .venv/bin/activate
-python bot.py
+python -m app.bot
 ```
 
 Then: do §9, then start **Phase 2B** (`Dockerfile`, bot service, volumes).

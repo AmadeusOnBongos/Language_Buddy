@@ -32,7 +32,7 @@ Built as an entry for the Gemma4 hackathon and as a hands-on project for learnin
    pip install -r requirements.txt
    cp .env.example .env                # fill in TELEGRAM_TOKEN and LLM_API_KEY
    docker compose up -d db             # analytics database
-   python bot.py
+   python -m app.bot
    ```
 
    Or skip the terminal: double-click `run_bot.cmd` on Windows, or run `./run_bot.sh` on Linux. Both launchers use `.venv` and fail with a clear error if it doesn't exist yet.

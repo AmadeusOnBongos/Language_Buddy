@@ -4,7 +4,7 @@ from typing import Optional
 
 from openai import AsyncOpenAI, OpenAI
 
-from config import settings
+from app.config import settings
 
 
 @dataclass
