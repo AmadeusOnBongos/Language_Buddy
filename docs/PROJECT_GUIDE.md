@@ -118,7 +118,7 @@ Language_Buddy/
 | `app/bot.py` | Builds the LLM client, `AnalyticsStore`, `MemoryStore`, `ConversationManager`; registers `/start`, `/bye`, and free-text handlers; starts polling or webhook; sets up the scheduler. |
 | `app/config.py` | Defines `Settings` (pydantic-settings) with types/defaults and reads `.env`. Exposes a single `settings` object used across the app. |
 | `app/paths.py` | Turns `settings.data_dir` into a `Path`, creates it if missing, and returns file locations via `data_path(name)`. |
-| `app/conversation.py` | `ConversationManager.process_message()` orchestrates one exchange; `generate_topic()` makes proactive topics; `clear_history()` resets a chat's in-memory history. |
+| `app/conversation.py` | `ConversationManager.process_message()` orchestrates one exchange; `generate_topic(chat_id)` makes contextual proactive messages; `remember_proactive_message()` retains sent questions; `clear_history()` resets a chat's in-memory state. |
 | `app/prompts.py` | Holds `REVIEWER_SYSTEM`, `CONVERSER_SYSTEM`, `TOPIC_GENERATOR` and the builder functions that assemble message lists. |
 | `app/llm_client.py` | `LLMClient` abstract base; `GroqClient` (uses the OpenAI `responses` API) and `OpenAIClient` (uses `chat.completions`); `get_llm_client()` factory. Normalizes token usage into `LLMUsage`. |
 | `app/memory_store.py` | `MemoryStore`: FastEmbed embeddings + persistent ChromaDB collection. `add_exchange`, `search_similar`, `get_recent_exchanges`, `count`. |
@@ -161,7 +161,7 @@ Language_Buddy/
 
    app/config.py (reads .env) ──► `settings` ──► used by nearly every module
    app/paths.py ──► DATA_DIR-relative paths (chroma_data/, chat_id.txt, bot.log)
-   app/scheduler.py ──► job queue → generate_topic() → Telegram + proactive_messages
+   app/scheduler.py ──► job queue → generate_topic(chat_id) → Telegram + chat history + proactive_messages
 ```
 
 ### 4.2 Startup sequence (`app/bot.py:main`)
@@ -220,10 +220,17 @@ never sees a stack trace.
 - `send_proactive_message`:
   1. Load `chat_id` from `chat_id.txt` (single-chat by design). If missing, skip.
   2. If outside waking hours, reschedule in 30 minutes and return.
-  3. `conversation_manager.generate_topic()` → a fresh German topic (avoids
-     recent topics).
-  4. Send it to Telegram.
-  5. Record it in `proactive_messages` (if analytics on).
+   3. `conversation_manager.generate_topic(chat_id)` reads the newest 10 Chroma
+      exchanges. It supplies user/bot text only for the past 48 hours, with
+      timestamps, the current local time, recent topic labels, and up to five
+      recently sent proactive questions. Prefer a relevant unresolved personal
+      follow-up; otherwise choose a fresh topic.
+   4. Send it to Telegram. Only after a successful send,
+      `remember_proactive_message()` appends it as an assistant message to the
+      chat's last-20 history and tracks its timestamp for repetition avoidance.
+      A failed send is not remembered as delivered.
+   5. Record it in `proactive_messages` (if analytics on). Standalone proactive
+      questions are not added as artificial user/reply pairs in Chroma.
   6. Reschedule itself for a **random 60–240 minutes** later.
 - The loop is continuous: each run schedules the next.
 
@@ -462,6 +469,65 @@ with **cosine** distance.
 analytics (`GROUP BY`, joins, ordering), vectors for semantic similarity. The
 same content is stored twice on purpose (a deliberate double-write).
 
+**When is memory saved?** Every successful reply generation creates one
+message/reply entry, before Telegram sends that reply. Chroma is written first,
+then Postgres analytics. This does not wait for `/bye`, an idle timeout, or the end
+of a session. Sessions only group exchanges for analytics. `/start` and `/bye`
+reset in-process history, not persistent exchanges. A Telegram delivery failure
+can therefore leave a generated reply saved in the databases.
+
+**Semantic reply recall versus proactive continuity:** replies search by the
+meaning of your newest message. A proactive opener has no new user query, so it
+uses chronological context instead: the newest 10 saved exchanges, filtered to
+the last 48 hours. Invalid, timezone-naive, and future timestamps are excluded.
+Each user/bot text is capped at 1500 characters to bound the prompt. Timestamps
+are converted to `TIMEZONE`, and the current time is supplied too. Older topic
+labels may still help choose a different topic; they do not prove a personal
+event happened recently. The ordinary reply search has no new 48-hour cutoff.
+
+The model should use facts from user messages, not invent facts from prior bot
+answers, prefer newer updates, and avoid re-asking about a situation already
+resolved. A recent illness can prompt "Wie geht es dir jetzt?"; a newer statement
+that you recovered should lead elsewhere. With no recent personal context, a
+separate fresh-topic path omits illness/follow-up examples. This matters: an
+initial live test produced a health check even with no recent illness data,
+simply because the instructions contained a health-check example.
+
+Sent-question repetition tracking is per chat, keeps at most five questions,
+and only supplies questions from the past 48 hours. It is cleared by `/start`,
+`/bye`, and restart, alongside in-memory history. It is not reloaded from
+Postgres. The current Chroma collection remains single-owner/shared: its
+exchange metadata has no chat ID. Per-chat prompt history is not multi-user
+isolation for persistent vector memory.
+
+**How to check RAG:** distinguish storage, retrieval, and generation. A plausible
+reply might come from in-memory history, not vector recall. Reply logs now show
+retrieved entry IDs and cosine distances (lower is closer, not a probability).
+Proactive logs show the counts of eligible exchanges and sent questions.
+
+For a direct retrieval inspection, open Python inside the running bot container:
+
+```bash
+docker compose exec bot python
+```
+
+Then enter:
+
+```python
+from app.memory_store import MemoryStore
+memory = MemoryStore()
+memory.count()
+matches = memory.search_similar("Mir geht es noch nicht besser")
+[(m["id"], round(m["distance"], 4), m["metadata"]["user_message"]) for m in matches]
+```
+
+This embeds a query and reads existing entries; it does not add a conversation.
+On 2026-12-08, the saved illness exchange ranked first for "Ich bin krank"
+(0.3149), "Mir geht es noch nicht besser" (0.3374), and "How am I feeling?"
+(0.5164). These are small-sample checks: with four entries and top-k five, all
+entries are returned, so ranking is more informative than simple inclusion.
+The English-focused embedding model remains a quality limitation for German.
+
 ### 5.11 LLMs: reviewer, converser, topic; prompts, JSON, tokens, temperature
 
 **Two-stage pipeline per message:**
@@ -508,8 +574,10 @@ paragraphs or simple numbered lists, without tables, headings, or bold markers.
 This is a model instruction, not a rendering/conversion layer; verify the result
 on a phone when changing prompts or models.
 
-**Topic generator** (temperature 0.8): produces one German topic sentence for
-proactive nudges, told to avoid recent topics.
+**Topic generator** (temperature 0.8): produces one or two short German sentences
+for a proactive nudge. Timestamped recent exchanges support a personal follow-up;
+without usable recent context it gets a neutral fresh-topic prompt. Recently sent
+questions help it avoid repeating an unanswered check-in (see §4.4 and §5.10).
 
 **Prompts** (`app/prompts.py`) are just strings; the builders assemble a list of
 `{"role": ..., "content": ...}` messages. `REVIEWER_SYSTEM`/`CONVERSER_SYSTEM`
@@ -836,6 +904,8 @@ questions must be appended here (and their answers folded into the doc).
 | 13 | Why did the correction explanation look badly formatted in Telegram? | §5.11: plain-text replies display Markdown literally; tables are unsupported. |
 | 14 | Why did the chat model change when leaving Plan mode? | The owner found a different model configured on OpenCode's Build agent. Agent selection can change the configured model; compaction summarizes context and was not the cause here. |
 | 15 | Was the incorrect English grammar explanation a model problem? | §5.11: the saved reviewer explanation was correct, but the converser invented a confused extra claim. Follow-ups now receive the latest structured correction as reference; this reduces drift without guaranteeing correctness. |
+| 16 | Is RAG working, and why didn't the next proactive question remember that I was sick? | §5.10 and §4.4: storage and direct retrieval were verified; the old proactive path received topic labels only. It now receives recent timestamped exchange text. |
+| 17 | When is a conversation saved? | §4.3 and §5.10: each generated message/reply pair is saved immediately, before Telegram delivery, not at conversation end. |
 
 If anything here is still unclear, that means the doc needs expanding — note it
 and update the relevant section.

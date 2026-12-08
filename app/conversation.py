@@ -1,7 +1,9 @@
 import json
 import logging
 import re
+from datetime import datetime, timedelta
 from time import perf_counter
+from zoneinfo import ZoneInfo
 
 from app.config import settings
 from app.db import AnalyticsStore
@@ -56,6 +58,7 @@ class ConversationManager:
         self.analytics = analytics
         self._histories: dict[int, list[dict]] = {}
         self._latest_reviews: dict[int, dict] = {}
+        self._proactive_questions: dict[int, list[dict]] = {}
 
     async def process_message(self, chat_id: int, user_message: str) -> str:
         if chat_id not in self._histories:
@@ -70,6 +73,11 @@ class ConversationManager:
                 logger.warning(f"Analytics session capture failed: {e}")
 
         similar = self.memory.search_similar(user_message)
+        logger.info(
+            "RAG retrieved %d exchanges (id, cosine distance): %s",
+            len(similar),
+            [(s["id"], round(s["distance"], 4)) for s in similar],
+        )
         context_docs = [s["document"] for s in similar]
 
         reviewer_msgs = build_reviewer_prompt(
@@ -188,7 +196,7 @@ class ConversationManager:
 
         return bot_reply
 
-    async def generate_topic(self) -> str:
+    async def generate_topic(self, chat_id: int) -> str:
         recent = self.memory.get_recent_exchanges(limit=10)
         recent_topics = [
             e["metadata"].get("topic", "")
@@ -197,7 +205,42 @@ class ConversationManager:
         ]
         recent_topics = [t for t in recent_topics if t]
 
-        topic_prompt = build_topic_prompt(recent_topics)
+        now = datetime.now(ZoneInfo(settings.timezone))
+        recent_context = []
+        for exchange in recent:
+            metadata = exchange["metadata"]
+            try:
+                timestamp = datetime.fromisoformat(metadata.get("timestamp", ""))
+            except (TypeError, ValueError):
+                continue
+            if timestamp.tzinfo is None or not (
+                timedelta(0) <= now - timestamp <= timedelta(hours=48)
+            ):
+                continue
+            recent_context.append({
+                "timestamp": timestamp.astimezone(now.tzinfo).isoformat(),
+                "user_message": metadata.get("user_message", "")[:1500],
+                "bot_response": metadata.get("bot_response", "")[:1500],
+            })
+
+        recent_questions = [
+            question
+            for question in self._proactive_questions.get(chat_id, [])
+            if timedelta(0)
+            <= now - datetime.fromisoformat(question["timestamp"])
+            <= timedelta(hours=48)
+        ]
+        logger.info(
+            "Proactive context: %d exchanges and %d sent questions within 48h",
+            len(recent_context),
+            len(recent_questions),
+        )
+        topic_prompt = build_topic_prompt(
+            recent_topics,
+            recent_exchanges=recent_context,
+            recent_questions=recent_questions,
+            current_time=now.isoformat(),
+        )
         started = perf_counter()
         response = await self.llm.async_chat(
             [{"role": "user", "content": topic_prompt}],
@@ -216,6 +259,18 @@ class ConversationManager:
                 logger.warning(f"Analytics topic capture failed: {e}")
         return response.content
 
+    def remember_proactive_message(self, chat_id: int, message: str) -> None:
+        history = self._histories.setdefault(chat_id, [])
+        history.append({"role": "assistant", "content": message})
+        self._histories[chat_id] = history[-20:]
+        questions = self._proactive_questions.setdefault(chat_id, [])
+        questions.append({
+            "timestamp": datetime.now(ZoneInfo(settings.timezone)).isoformat(),
+            "text": message,
+        })
+        self._proactive_questions[chat_id] = questions[-5:]
+
     def clear_history(self, chat_id: int) -> None:
         self._histories.pop(chat_id, None)
         self._latest_reviews.pop(chat_id, None)
+        self._proactive_questions.pop(chat_id, None)

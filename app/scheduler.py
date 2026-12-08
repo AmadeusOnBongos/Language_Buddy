@@ -51,8 +51,9 @@ async def send_proactive_message(context: ContextTypes.DEFAULT_TYPE):
         return
 
     try:
-        topic = await conversation_manager.generate_topic()
+        topic = await conversation_manager.generate_topic(chat_id)
         await context.bot.send_message(chat_id=chat_id, text=topic)
+        conversation_manager.remember_proactive_message(chat_id, topic)
         logger.info(f"Proactive message sent: {topic[:100]}")
 
         analytics = context.bot_data.get("analytics")

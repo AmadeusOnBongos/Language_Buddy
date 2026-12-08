@@ -1,7 +1,7 @@
 # Language_Buddy — Project Timeline & Plan
 
 Last updated: 2026-12-08
-Branch: `main` · Phase 2A and `app/` reorganization in history · Docker/reviewer fixes in working tree
+Branch: `main` · Docker/reviewer fixes in history · contextual proactive updates in working tree
 
 This file is the **self-contained project memory**. If you are returning after
 months, read this first, then `AGENTS.md` (fast architecture reference) and
@@ -42,6 +42,10 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
   delivery, live error capture, and bot-data persistence across recreation work.
   Follow-up explanation grounding is rebuilt and running; a live model check
   passed, with fresh phone verification pending. Occasional Markdown remains.
+- **Contextual proactive messages are running:** recent Chroma text/timestamps
+  now inform openers; retrieval ranking and live illness/recovery/stale/repetition
+  samples verified. First production send accepted by Telegram and saved as
+  proactive row #4; all four Chroma exchanges survived recreation.
 - **Dashboard has NOT started.** Capture is live, so history accumulates now.
 - **Fresh phone/reviewer capture checks remain** — see §9 "Outstanding verification".
 
@@ -248,6 +252,33 @@ synthetic data, a real Groq round-trip, and DB-down tests.
   one live English explanation (correct `meinem` → `meinen` explanation; still
   used bold markers). Rebuilt bot polls successfully with all four Chroma entries.
 - PENDING: phone verification of the grounded follow-up explanation after rebuild.
+- Contextual proactive messaging (2026-12-08): direct live Chroma searches ranked
+  the illness exchange #1 for three health queries (distances 0.3149, 0.3374,
+  0.5164). Storage/retrieval worked; the old proactive generator used topic labels
+  only and never received the illness text.
+- `generate_topic(chat_id)` now includes text/timestamps from the newest 10
+  exchanges only within 48h, current local time, and up to five sent proactive
+  questions within 48h. Message text capped at 1500 characters per user/bot turn.
+  Rejects invalid, naive, and future timestamps. Prompt prefers unresolved
+  personal follow-ups, respects newer updates, and avoids repeated questions.
+- Successful Telegram sends enter per-chat assistant history (last 20 messages)
+  and timestamped sent-question state. Failed sends do not. Proactive rows remain
+  in Postgres, not standalone Chroma entries; in-memory sent-question state clears
+  on `/start`, `/bye`, or restart and is not restored from SQL. Chroma remains a
+  shared single-owner collection without chat-ID filtering.
+- Added reply retrieval logs (IDs/distances) and proactive context counts. No
+  changes to embedding model, schema, or ordinary reply retrieval's time range.
+- VERIFIED: mocked age-boundary/stale/future/invalid filtering, local time,
+  history/reset/bounds, reply context, analytics and send success/failure checks.
+  Live illness context generated a check-in; a recovery update generated a fresh
+  topic. An initial stale-context check exposed illness-example prompt bias;
+  separating the empty-context fresh-topic path fixed it. Final live samples:
+  illness → "Wie geht es dir jetzt? Fühlst du dich schon besser?"; already asked
+  with no reply → breakfast question; month-old illness → weekend question.
+  Diagnostic samples sent no Telegram messages and wrote no synthetic exchanges.
+- Recreated bot polls successfully. First contextual production proactive send
+  returned Telegram 200 and saved Postgres row #4; four exchanges and one error
+  remain, confirming diagnostics did not add synthetic learning history.
 
 ### Phase 3 — Webhook + HTTPS (Caddy)
 

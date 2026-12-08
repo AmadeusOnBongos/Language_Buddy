@@ -8,7 +8,7 @@ Built as an entry for the Gemma4 hackathon and as a hands-on project for learnin
 
 - **Chats with you in German.** Write a message in German and the bot replies naturally, keeping the conversation going with questions.
 - **Quietly corrects you.** Behind the scenes, a "reviewer" checks each of your messages for grammar and word-choice errors. The bot then works corrections into its reply — directly for major errors, more lightly for minor ones.
-- **Message you first.** On a random schedule during waking hours (default 9:00–22:00), the bot sends you a German topic so you always have something to practice with.
+- **Messages you first, with context.** On a random schedule during waking hours (default 9:00–22:00), the bot can follow up on a recent conversation — for example, asking how you feel after mentioning illness — or choose a fresh German topic. It considers timestamped exchanges from the past 48 hours and remembers sent questions during the current run.
 - **Remembers the past.** It keeps a memory of previous conversations and uses them to pull up relevant context and avoid repeating old topics.
 - **Records your progress.** Every exchange, correction and LLM call is stored in Postgres (topics, error categories, tokens, sessions, and whether proactive nudges get answered) so a future stats dashboard can show your learning history.
 
@@ -16,7 +16,7 @@ Built as an entry for the Gemma4 hackathon and as a hands-on project for learnin
 
 - Everything above works locally (Windows/any Python 3.10+ machine).
 - **Progress tracking is live** — analytics capture runs against a local Postgres container.
-- **Deployment is in progress** — the bot `Dockerfile` and the Compose `bot` service are written; building and verifying the full container stack, then launching on your own server (VPS + webhook + HTTPS), are the next milestones. See the roadmap below.
+- **Docker stack is running locally** — bot + Postgres, persistent memory, conversations and proactive delivery are verified. Final phone checks and launching on your own server (VPS + webhook + HTTPS) are next. See the roadmap below.
 
 ## Getting started (run it yourself)
 
@@ -42,6 +42,19 @@ Built as an entry for the Gemma4 hackathon and as a hands-on project for learnin
 4. Open your bot in Telegram, send `/start`, and just start typing in German. The bot will occasionally message you on its own, too.
 
 All configuration (LLM model, difficulty level, schedule times/intervals, bot mode) lives in `.env` — see `.env.example`.
+
+To run the whole stack in Docker instead of a local Python process:
+
+```bash
+docker compose up -d --build
+```
+
+Every message/reply pair is saved immediately after reply generation; it does not
+wait for the conversation to end. Chroma provides semantic recall for replies;
+proactive messages use the newest 10 saved exchanges, keeping personal context
+only from the past 48 hours. A successfully sent question enters chat history so
+the bot can understand your answer. This short-term sent-question history resets
+on `/start`, `/bye`, or restart; the saved exchanges remain.
 
 ## How corrections work
 
