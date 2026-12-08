@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from time import perf_counter
 
 from app.config import settings
@@ -22,6 +23,27 @@ def _llm_call(role: str, response: LLMResponse, latency_ms: int) -> dict:
     }
 
 
+def _parse_review_json(text: str) -> dict | None:
+    if not text or not text.strip():
+        return None
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start == -1 or end <= start:
+            return None
+        try:
+            parsed = json.loads(cleaned[start : end + 1])
+        except json.JSONDecodeError:
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 class ConversationManager:
     def __init__(
         self,
@@ -33,6 +55,7 @@ class ConversationManager:
         self.memory = memory
         self.analytics = analytics
         self._histories: dict[int, list[dict]] = {}
+        self._latest_reviews: dict[int, dict] = {}
 
     async def process_message(self, chat_id: int, user_message: str) -> str:
         if chat_id not in self._histories:
@@ -67,10 +90,13 @@ class ConversationManager:
         topic = None
         has_errors = False
         errors: list[dict] = []
-        try:
-            review_json = json.loads(review_result)
-        except json.JSONDecodeError:
-            review_json = None
+        review_json = _parse_review_json(review_result)
+        if review_json is None:
+            logger.warning(
+                "Reviewer output was empty or unparseable (len=%d): %r",
+                len(review_result),
+                review_result[:200],
+            )
 
         if isinstance(review_json, dict):
             topic = review_json.get("topic")
@@ -105,9 +131,18 @@ class ConversationManager:
         all_context = context_docs + recent_from_store
         converser_msgs = build_converser_prompt(
             user_message=user_message,
-            review_result=review_result if has_errors else None,
+            review_result=(
+                json.dumps({**review_json, "has_errors": True}, ensure_ascii=False)
+                if has_errors
+                else None
+            ),
             conversation_history=self._histories[chat_id],
             retrieved_context=all_context,
+            previous_review=(
+                json.dumps(self._latest_reviews[chat_id], ensure_ascii=False)
+                if not has_errors and chat_id in self._latest_reviews
+                else None
+            ),
         )
 
         logger.info("Calling converser...")
@@ -145,6 +180,11 @@ class ConversationManager:
         self._histories[chat_id].append({"role": "user", "content": user_message})
         self._histories[chat_id].append({"role": "assistant", "content": bot_reply})
         self._histories[chat_id] = self._histories[chat_id][-20:]
+        if errors:
+            self._latest_reviews[chat_id] = {
+                "user_message": user_message,
+                "errors": errors,
+            }
 
         return bot_reply
 
@@ -178,3 +218,4 @@ class ConversationManager:
 
     def clear_history(self, chat_id: int) -> None:
         self._histories.pop(chat_id, None)
+        self._latest_reviews.pop(chat_id, None)

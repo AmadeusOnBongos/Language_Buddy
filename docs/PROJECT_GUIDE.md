@@ -125,7 +125,9 @@ Language_Buddy/
 | `app/db.py` | `AnalyticsStore`: psycopg v3 + `ConnectionPool`. Manages sessions (gap heuristic), exchanges + errors + LLM calls in one transaction, proactive rows, and nudge→reply linking. |
 | `app/schema.sql` | `CREATE TABLE/INDEX IF NOT EXISTS` for `sessions`, `exchanges`, `errors`, `llm_calls`, `proactive_messages`. |
 | `app/scheduler.py` | `is_waking_hours`, `load_chat_id`/`save_chat_id`, `send_proactive_message`, `schedule_next`, `setup_scheduler`. |
-| `docker-compose.yml` | Defines the local `db` service (Postgres 16). Phase 2B will add a `bot` service. |
+| `docker-compose.yml` | Defines `db` (Postgres 16) and `bot` (built from `Dockerfile`); see §5.4 and §9. |
+| `Dockerfile` | Recipe for the bot image (base image, deps, entrypoint); see §9. |
+| `.dockerignore` | Files excluded from the image build context (secrets, `.venv`, docs, data). |
 | `run_bot.*` | Convenience launchers that use `.venv` and run `python -m app.bot`. |
 | `.env.example` | Documents every config key; copy to `.env` and fill secrets. |
 
@@ -278,8 +280,8 @@ that outlives the object**.
 | Analogy | Recipe for one dish | The whole dinner menu/plan |
 | Needed for the DB? | No — `postgres` has an official image | Yes, to run DB + bot together |
 
-You need **both** eventually: a `Dockerfile` to package the bot (Phase 2B, not
-written yet), and `docker-compose.yml` to run `bot` + `db` together. These files
+You need **both** eventually: a `Dockerfile` to package the bot (written in
+Phase 2B), and `docker-compose.yml` to run `bot` + `db` together. These files
 are **configuration**, not daily-edited code — they change only when you add a
 dependency, add a service, or change runtime config. Changing Python code does
 **not** require editing them; you rebuild instead.
@@ -307,8 +309,8 @@ Current file (`db` service):
   mounted at Postgres's data directory, making data persistent.
 - **`healthcheck:`** — runs `pg_isready` to decide if Postgres is truly ready,
   not just started. Fields: `test` (command), `interval` (5s), `timeout` (3s),
-  `retries` (10). Phase 2B will use `depends_on: db: condition: service_healthy`
-  so the bot waits for a ready DB.
+  `retries` (10). The `bot` service uses `depends_on: db: condition:
+  service_healthy` so the bot waits for a ready DB.
 
 ### 5.5 Why `volumes: postgres_data:` is blank
 
@@ -468,11 +470,43 @@ same content is stored twice on purpose (a deliberate double-write).
   `errors[]` array. Each error has `original`, `corrected`, `type`
   (minor/major), `category` (articles/verb_conjugation/case/word_order/
   preposition/vocabulary/spelling/other), and German/English explanations.
-  It sees the last ~6 messages for context.
+  It sees the last ~6 messages for context, but reviews only the newest user
+  message. A mistake repeated in that new message still counts.
 - **Converser** (`converser_temperature` ≈ 0.7, more natural): writes the reply.
   It gets retrieved memory, the recent history, and — **only when there are
   errors** — the reviewer's analysis, so it can weave in corrections. It sees up
   to 20 messages.
+
+**Follow-up explanations:** `ConversationManager._latest_reviews` retains one
+usable correction per chat: the source user sentence plus the parsed errors,
+including German/English explanations. A clean English follow-up does not erase
+it. When the current message has no reported errors, this reference is added to
+the converser prompt with an explicit historical label. The model is told to use
+it only for a relevant follow-up, explain actual changed words, and ignore it
+when the topic changes. This anchors an English explanation to the review rather
+than asking the converser to reconstruct the grammar analysis from chat text.
+
+A newer correction replaces this reference. `/start` and `/bye` clear it along
+with conversation history, and a process restart loses it. It is not loaded from
+Postgres or Chroma. Historical errors are not copied into the current exchange's
+analytics, so asking for clarification does not double-count a mistake. This
+grounding improves consistency but does not independently verify the reviewer.
+
+**Reviewer JSON reliability:** models sometimes wrap JSON in a Markdown code
+fence or put prose around it. `_parse_review_json()` accepts those wrappers as
+well as raw JSON. The parsed review is serialized consistently before being
+passed to the converser, so spaces in JSON do not decide whether corrections
+are included. Empty or malformed output logs a warning and the conversation
+continues without a usable review; it does not prove that the German was correct.
+Such exchanges can still be saved with `has_errors=false` and no error rows.
+These fixes do not backfill old records or recover an empty model response.
+
+**Telegram formatting:** `reply_text()` currently sends plain text. Markdown
+markers would appear literally, and Telegram's formatting modes do not support
+Markdown tables anyway. The converser prompt therefore asks for short plain-text
+paragraphs or simple numbered lists, without tables, headings, or bold markers.
+This is a model instruction, not a rendering/conversion layer; verify the result
+on a phone when changing prompts or models.
 
 **Topic generator** (temperature 0.8): produces one German topic sentence for
 proactive nudges, told to avoid recent topics.
@@ -664,13 +698,31 @@ First run downloads the embedding model (~80 MB) via FastEmbed.
 
 The end goal: run this on a VPS with Docker, exposing only HTTPS via Caddy.
 
-1. **Write a `Dockerfile`** (Phase 2B, not yet written): base
-   `python:3.10-slim` + `libgomp1` (needed by onnxruntime), copy the code,
-   `pip install -r requirements.txt`, set `CMD ["python", "-m", "app.bot"]`.
-   Build the image with `docker build`.
-2. **Run the stack with Compose**: add a `bot` service (`build: .`,
-   `depends_on: db healthy`) alongside `db`. `docker compose up` runs both
-   exactly as production will.
+1. **`Dockerfile` (written in Phase 2B)** — the recipe for the bot image:
+   - `FROM python:3.10-slim` — small Debian base with Python 3.10.
+   - `RUN apt-get install libgomp1` — the one OS library `onnxruntime` needs.
+   - `COPY requirements.txt` + `RUN pip install -r requirements.txt` — done in a
+     **separate layer** so dependency installs are cached and not redone when
+     only code changes.
+   - `COPY app ./app` — copies our package only.
+   - `CMD ["python", "-m", "app.bot"]` — same entrypoint as local.
+   - `FASTEMBED_CACHE_PATH=/data/fastembed_cache` — puts the model cache on our
+     volume so it isn't re-downloaded on every rebuild.
+   Build with `docker build -t <name> .`.
+2. **Run the stack with Compose** — the `bot` service:
+   - `build: .` — build from the `Dockerfile` (vs `image:`, which pulls a
+     prebuilt image).
+   - `depends_on: db: condition: service_healthy` — wait for Postgres to be ready.
+   - `env_file: .env` — inject config as environment variables, so secrets are
+     never baked into the image. With no `.env` file *inside* the image,
+     pydantic reads these process env vars instead.
+   - `environment:` overrides — `DATABASE_URL` host becomes `db` (the service name
+     on the Docker network), `DATA_DIR=/data`, `TZ=Europe/Berlin`. Precedence:
+     image `ENV` < `env_file` < `environment` < shell.
+   - `volumes: bot_data:/data` — one volume holding `chroma_data/`,
+     `chat_id.txt`, `bot.log`, and `fastembed_cache/`, so memory/data survive
+     container recreation.
+   `docker compose up` runs both services exactly as production will.
 3. **Get the image onto the server**: simplest is to clone the repo there and
    `docker compose up -d --build`. Alternative: push to a registry and pull.
 4. **Run detached**: `docker compose up -d`; `restart: unless-stopped` keeps it
@@ -781,6 +833,9 @@ questions must be appended here (and their answers folded into the doc).
 | 10 | Why does `Settings` redefine things already in `.env`? Why not `model_config.attribute`? How does pydantic Settings work? | §5.8 (sub-section) |
 | 11 | How does the bot work overall; how do the files connect; one exchange flow? | §3, §4 |
 | 12 | How should the repo be organized into folders? | §3, `docs/TIMELINE.md` (repo reorg) |
+| 13 | Why did the correction explanation look badly formatted in Telegram? | §5.11: plain-text replies display Markdown literally; tables are unsupported. |
+| 14 | Why did the chat model change when leaving Plan mode? | The owner found a different model configured on OpenCode's Build agent. Agent selection can change the configured model; compaction summarizes context and was not the cause here. |
+| 15 | Was the incorrect English grammar explanation a model problem? | §5.11: the saved reviewer explanation was correct, but the converser invented a confused extra claim. Follow-ups now receive the latest structured correction as reference; this reduces drift without guaranteeing correctness. |
 
 If anything here is still unclear, that means the doc needs expanding — note it
 and update the relevant section.
@@ -793,8 +848,6 @@ These are intentionally not explained in depth yet because they aren't built or
 finalized. When implemented, add a detailed section (what it is, tools, how it
 works) and update this list:
 
-- **`Dockerfile` internals** for the bot (Phase 2B) — base image, `.dockerignore`,
-  layer caching, embedding-cache volume.
 - **Caddy / HTTPS / webhook registration** (Phase 3) — reverse-proxy config,
   certificates, `getWebhookInfo`.
 - **VPS provisioning & deployment runbook** (Phase 4) — firewall, SSH, backups.

@@ -1,7 +1,7 @@
 # Language_Buddy — Project Timeline & Plan
 
-Last updated: 2026-12-05
-Branch: `main` · Phase 2A committed (`9c66608`) · repo reorganized into `app/` package (uncommitted)
+Last updated: 2026-12-08
+Branch: `main` · Phase 2A and `app/` reorganization in history · Docker/reviewer fixes in working tree
 
 This file is the **self-contained project memory**. If you are returning after
 months, read this first, then `AGENTS.md` (fast architecture reference) and
@@ -36,11 +36,14 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
 
 - **Phase 0, Phase 1 and Phase 2A are complete.** The bot runs locally in
   polling mode, the scheduler fires, RAG works, and every exchange is captured
-  in Postgres (uncommitted as of this update).
-- **Deployment has NOT happened.** No bot image, domain, HTTPS or VPS yet.
-  A local `db` compose service exists.
+  in Postgres.
+- **Deployment has NOT happened.** No domain, HTTPS or VPS yet.
+- **Phase 2B is in progress:** Docker build/startup, real conversations, proactive
+  delivery, live error capture, and bot-data persistence across recreation work.
+  Follow-up explanation grounding is rebuilt and running; a live model check
+  passed, with fresh phone verification pending. Occasional Markdown remains.
 - **Dashboard has NOT started.** Capture is live, so history accumulates now.
-- **Manual phone tests are still outstanding** — see §9 "Outstanding verification".
+- **Fresh phone/reviewer capture checks remain** — see §9 "Outstanding verification".
 
 ---
 
@@ -207,15 +210,44 @@ usage, live capture in `conversation.py`, proactive logging in `scheduler.py`,
 `DATA_DIR` refactor, and non-blocking/degrading error handling. Verified with
 synthetic data, a real Groq round-trip, and DB-down tests.
 
-### Phase 2B — Dockerize bot ← NEXT
+### Phase 2B — Dockerize bot ← IN PROGRESS
 
-- `Dockerfile` (python:3.10-slim + `libgomp1` for onnxruntime).
-- `.dockerignore` (`.venv`, `venv`, `__pycache__`, `.git`, `chroma_data`,
-  `*.log`, `.env`, `chat_id.txt`, `data/`).
-- Compose: add `bot` service, `depends_on: db (healthy)`, volumes for
-  `postgres_data` + `DATA_DIR` + **embedding model cache**,
-  `TZ=Europe/Berlin`.
-- Verify `docker compose up` boots end-to-end before any VPS exists.
+- `Dockerfile` — WRITTEN: `python:3.10-slim` + `libgomp1` for onnxruntime,
+  `requirements.txt` installed in a cached layer, `COPY app`, `CMD python -m
+  app.bot`; `FASTEMBED_CACHE_PATH=/data/fastembed_cache`.
+- `.dockerignore` — WRITTEN: excludes `.venv`, `venv`, `__pycache__`, `.git`,
+  `chroma_data`, logs, `.env`, `chat_id.txt`, `data/`, docs.
+- Compose `bot` service — WRITTEN: `build: .`, `depends_on: db (healthy)`,
+  `env_file: .env`, overrides `DATABASE_URL`→`db`, `DATA_DIR=/data`,
+  `TZ=Europe/Berlin`; `bot_data` volume holds chroma/chat_id/log/embedding cache.
+- VERIFIED: stack builds/boots in polling mode; owner received real replies,
+  corrections and a proactive topic. After rebuild/recreation, two Chroma entries
+  remained, the saved chat was reused, and embedding startup reused the cache.
+- Fixed Telegram formatting: plain-text, short-paragraph/numbered-list prompt,
+  no tables or Markdown markers. Telegram replies are sent as plain text.
+- Fixed reviewer parsing: raw/fenced JSON and JSON surrounded by prose accepted;
+  empty/malformed output warns. Normalized parsed reviews reach the converser
+  regardless of JSON whitespace (including errors with a false `has_errors` flag).
+- Reviewer scope is now explicitly the newest message, including repeated mistakes.
+- VERIFIED with throwaway mocked checks: parsing, forwarding, analytics error
+  capture, and invalid-output warnings. No synthetic rows written to real stores.
+- VERIFIED: owner confirmed improved reply layout. Exchange #3 saved a minor
+  `case` error (`meinem Freunden` → `meinen Freunden`); its English follow-up (#4)
+  correctly had no new learner errors. The model still sometimes emits Markdown.
+- First two exchanges had zero error rows because reviewer output was empty or
+  fenced JSON. Old records are not backfilled. Empty output still means no usable
+  review: a warning makes this visible, but does not recover missing errors.
+- Follow-up explanation bug: saved reviewer explanation was correct, but the
+  converser invented a confused extra claim about `Freunden` when asked in English.
+  Added `_latest_reviews` per chat (source sentence + parsed errors/explanations),
+  passed as historical reference when there are no current errors. Prompt asks
+  for actual changes only, using the existing explanation, not extra corrections.
+  Clean/invalid reviews preserve the reference; new corrections replace it.
+  `/start`, `/bye`, or restart clear it; historical errors are not counted again.
+- VERIFIED: mocked retention/replacement/isolation/reset/analytics checks and
+  one live English explanation (correct `meinem` → `meinen` explanation; still
+  used bold markers). Rebuilt bot polls successfully with all four Chroma entries.
+- PENDING: phone verification of the grounded follow-up explanation after rebuild.
 
 ### Phase 3 — Webhook + HTTPS (Caddy)
 
@@ -323,14 +355,16 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
 
 ## 9. Outstanding verification (do this first when you return)
 
-- [ ] Real phone test: double-click `run_bot.cmd` (with `.venv` + `.env` +
-      `docker compose up -d db`), send `/start`, chat a few German sentences →
-      confirm real LLM replies and corrections.
-- [ ] Confirm a **proactive topic is actually delivered** after `/start`
-      (Phase 1 only verified the "no chat_id" skip path in logs).
-- [ ] Live capture check: after chatting, confirm `exchanges`, `errors` and
-      `llm_calls` rows exist (e.g. `docker compose exec db psql -U
-      language_buddy -d language_buddy`).
+- [x] Real phone conversation and corrections work with the Docker stack.
+- [x] Owner received a proactive topic; latest rebuild also returned Telegram
+      `sendMessage` 200.
+- [x] Exchanges and LLM calls saved; Chroma history survives bot recreation.
+- [x] Improved layout confirmed by owner; live reviewer error saved for exchange #3.
+- [ ] Fresh phone test: resend incorrect German, then request an English explanation
+      and confirm it describes only the actual correction. Retained review starts
+      empty after rebuild, so asking about the old sentence alone is insufficient
+      to verify this new reference path.
+- [ ] Occasional bold/italic Markdown markers remain despite the prompt instruction.
 - [ ] If anything misbehaves, check `bot.log` tail and reply quality.
 
 ---
@@ -351,7 +385,8 @@ source .venv/bin/activate
 python -m app.bot
 ```
 
-Then: do §9, then start **Phase 2B** (`Dockerfile`, bot service, volumes).
+For the Docker stack, use `docker compose up -d --build bot` instead of launching
+a second local poller. Finish §9, then proceed to Phase 3 (Caddy/webhook/HTTPS).
 
 **Defaults already chosen** (unless the owner changes them): psycopg v3 sync +
 `asyncio.to_thread`; no ORM; no Alembic yet; do the `DATA_DIR` refactor now;

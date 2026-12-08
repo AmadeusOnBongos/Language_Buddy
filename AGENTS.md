@@ -25,11 +25,13 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 - Scheduler (`scheduler.py`): persists `chat_id` on `/start`; uses `Application.job_queue` to fire a random-interval proactive message (60–240 min), only inside the waking-hours window; generates topics via `ConversationManager.generate_topic()` (avoids repeating recent topics); reschedules itself.
 - Webhook + polling modes both wired (`BOT_MODE`), webhook path uses the bot token as a secret.
 - Phase 1 tidy-up (done): `get_recent_exchanges()` ordering fixed (fetch all → sort by timestamp → slice); `TIMEZONE` setting added (default `Europe/Berlin`, scheduler uses `ZoneInfo` + testable `is_waking_hours()`); `main.py` deleted; `run_bot.sh` fixed (`.venv`, strict mode, `exec`); `run_bot.ps1` + `run_bot.cmd` (double-click launcher for Windows) added; `requirements.txt` pinned; local `.venv` rebuilt; clean boot + scheduler firing verified in polling mode.
+- Reply/reviewer fixes (2026-12-08): converser prompted for short plain-text Telegram replies (no Markdown/tables); reviewer scopes errors to the newest message. `_parse_review_json()` accepts raw/fenced JSON or a JSON object surrounded by prose; empty/invalid output logs a warning. Parsed reviews are normalized before forwarding to the converser. Live error capture verified: exchange #3 saved `meinem Freunden` → `meinen Freunden` as a minor case error. Owner confirmed improved layout, although the model still sometimes emits Markdown markers.
+- Follow-up explanation grounding (2026-12-08): latest usable correction and source sentence retained per chat in `_latest_reviews`. Clean/invalid follow-up reviews preserve it; new corrections replace it; `/start`, `/bye`, and process restart clear it. Converser receives it as historical reference only when no current error review exists, and is instructed to explain actual changes using the stored explanations. Mocked isolation/reset/no-duplicate-capture checks passed; one live English explanation was correct. Fresh phone follow-up verification pending.
 
 ### Not done / planned (see roadmap at bottom)
 - Phase 2A (analytics capture) is **done and verified**: schema, `AnalyticsStore`, reviewer `category`, token usage (`llm_calls`), session gap heuristic, proactive reply linking, `DATA_DIR` refactor, and the `db` compose service. Verified with synthetic data, a real Groq round-trip, DB-down degradation, and pool recovery.
-- Dockerizing the **bot** (Phase 2B) is **not** done. The owner's path: VPS + Docker + webhook behind Caddy (HTTPS). Keep everything provider-agnostic.
-- Full scheduler loop (real topic *delivered* to the phone after `/start`) still needs a manual phone test — only the no-`chat_id` firing path has been verified in logs.
+- Dockerizing the **bot** (Phase 2B) is **in progress**: build, polling startup, real conversation, error capture, and proactive delivery work. Latest rebuild/recreation preserved four Chroma entries and the saved proactive chat; embedding initialization reused the cache. Fresh phone verification of the follow-up explanation fix is pending. The owner's path: VPS + Docker + webhook behind Caddy (HTTPS). Keep everything provider-agnostic.
+- Full scheduler loop is verified: owner received a proactive topic; after the latest rebuild Telegram again accepted `sendMessage` successfully.
 - Analytics dashboard (Streamlit) is **not** implemented yet. Postgres now accumulates history from day one.
 - No tests, no lint/typecheck config in the repo yet.
 
@@ -38,7 +40,7 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 | File | Role |
 | --- | --- |
 | `app/bot.py` | Telegram entrypoint (`python -m app.bot`). Sets up handlers, `conversation_manager`, scheduler. Stores manager in `app.bot_data` for the scheduler. |
-| `app/conversation.py` | `ConversationManager`: `process_message()` (reviewer → converser → store), `generate_topic()`, `clear_history()`. In-memory per-chat history, last 20 messages. |
+| `app/conversation.py` | `ConversationManager`: `process_message()` (reviewer → converser → store), `generate_topic()`, `clear_history()`. In-memory per-chat history (last 20 messages) and latest correction for explanation follow-ups. |
 | `app/scheduler.py` | Proactive-message job: `save_chat_id`/`load_chat_id` (via `chat_id.txt`), `send_proactive_message`, `schedule_next`, `setup_scheduler`. |
 | `app/llm_client.py` | `LLMClient` ABC + `GroqClient`/`OpenAIClient` + `get_llm_client()` factory. |
 | `app/memory_store.py` | `MemoryStore`: ChromaDB collection + embedding; `add_exchange`, `search_similar`, `get_recent_exchanges`, `count`. |
@@ -47,7 +49,9 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 | `app/paths.py` | `DATA_DIR` + `data_path()` helper; all mutable files (`chroma_data/`, `chat_id.txt`, `bot.log`) resolve through it. |
 | `app/prompts.py` | `REVIEWER_SYSTEM` (now includes error `category`), `CONVERSER_SYSTEM`, `TOPIC_GENERATOR` + prompt builders. |
 | `app/config.py` | `Settings` (pydantic-settings), reads `.env`, ignores extra keys shared with Compose. |
-| `docker-compose.yml` | Local `db` service (Postgres 16, `127.0.0.1:5432`, named volume, healthcheck). Bot service comes in Phase 2B. |
+| `Dockerfile` | Builds the bot image: `python:3.10-slim` + `libgomp1`, installs `requirements.txt` in a cached layer, copies `app/`, runs `python -m app.bot`; sets `FASTEMBED_CACHE_PATH=/data/fastembed_cache`. |
+| `.dockerignore` | Keeps secrets, local data, `.venv`, `.git`, and docs out of the image build context. |
+| `docker-compose.yml` | `db` (Postgres 16, named volume, healthcheck) + `bot` (builds from `Dockerfile`, waits for healthy DB, `env_file: .env`, overrides `DATABASE_URL`→`db`, `DATA_DIR=/data`, `TZ=Europe/Berlin`; `bot_data` volume). |
 | `run_bot.sh` | Linux launcher (`exec .venv/bin/python -m app.bot`). Fails fast with a clear error if `.venv` is missing. |
 | `run_bot.ps1` | Windows launcher (same idea, via `.venv\Scripts\python.exe -m app.bot`). |
 | `run_bot.cmd` | Double-clickable trampoline for Windows: calls `run_bot.ps1` with `-ExecutionPolicy Bypass`, pauses on failure so the window doesn't vanish. |
@@ -110,9 +114,9 @@ Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PRO
 
 ## Roadmap (incremental) — full detail in `docs/TIMELINE.md`
 
-1. **Verify locally & tidy** — DONE: scheduler firing verified in polling mode; `get_recent_exchanges()` ordering fixed; `main.py` deleted; `run_bot.sh` fixed + `run_bot.ps1`/`.cmd` added; `requirements.txt` pinned. Still open: manual phone test of a real delivered topic after `/start`.
+1. **Verify locally & tidy** — DONE: scheduler firing and proactive phone delivery verified; `get_recent_exchanges()` ordering fixed; `main.py` deleted; `run_bot.sh` fixed + `run_bot.ps1`/`.cmd` added; `requirements.txt` pinned.
 2. **Analytics capture (Phase 2A)** — DONE: `schema.sql`, `db.py` `AnalyticsStore`, reviewer `category`, per-call token usage, `DATA_DIR`, `db` compose service, verified.
-3. **Dockerize bot (Phase 2B)** (NEXT) — `Dockerfile`, full `docker-compose.yml` (`bot` + `db`, volumes for Postgres/`DATA_DIR`/embedding cache, `TZ=Europe/Berlin`), `.dockerignore`.
+3. **Dockerize bot (Phase 2B)** — IN PROGRESS: stack builds/runs, conversations, reviewer error capture and proactive delivery work, and bot data survives recreation. Pending: fresh phone test of grounded follow-up explanations; occasional Markdown markers remain a model-compliance limitation.
 4. **Webhook + HTTPS** — Caddy reverse proxy: `Caddy (443 public) → bot container (8443 private)`; `BOT_MODE=webhook`, `WEBHOOK_URL=https://<domain>`, `TZ=Europe/Berlin`; register webhook and verify via `getWebhookInfo`.
 5. **Deploy** — provider-agnostic server setup (firewall 22/80/443, SSH keys, clone, `.env`, `docker compose up -d`, logs); full phone-to-bot loop test.
 6. **Streamlit dashboard** — read-only Postgres views: activity/streak, session length, topic spread, errors by severity/category, nudge effectiveness.

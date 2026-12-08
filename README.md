@@ -16,7 +16,7 @@ Built as an entry for the Gemma4 hackathon and as a hands-on project for learnin
 
 - Everything above works locally (Windows/any Python 3.10+ machine).
 - **Progress tracking is live** — analytics capture runs against a local Postgres container.
-- **Deployment is in progress** — Dockerizing the bot and launching on your own server (VPS + webhook + HTTPS) is the next milestone. See the roadmap below.
+- **Deployment is in progress** — the bot `Dockerfile` and the Compose `bot` service are written; building and verifying the full container stack, then launching on your own server (VPS + webhook + HTTPS), are the next milestones. See the roadmap below.
 
 ## Getting started (run it yourself)
 

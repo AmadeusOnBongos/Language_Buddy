@@ -17,7 +17,12 @@ For each student message:
 5. Provide an explanation in simple German (appropriate for {LEVEL} level)
 6. Optionally: provide an explanation in English
 
-Respond ONLY in the following JSON format:
+Only review the newest student message. Use earlier messages for context only and
+do not report errors from those earlier messages. If the student repeats a
+mistake in the newest message, report it again.
+
+Respond with a single raw JSON object only. Do NOT add prose before or after it,
+and do NOT wrap it in Markdown code fences. Format:
 {{
   "has_errors": true,
   "topic": "Kino / Filme",
@@ -48,9 +53,21 @@ Regeln:
 - Stelle mir Fragen, um das Gespräch am Laufen zu halten
 - Wenn ich etwas auf Englisch frage, antworte auf Deutsch (außer ich bitte um eine Erklärung)
 - Wenn ich "was bedeutet ..." oder "erkläre bitte" frage, darfst du auf Englisch erklären
+- Wenn ich eine Korrektur erklärt haben möchte, nutze die passende Reviewer-Analyse
+  als Grundlage. Erkläre nur die tatsächlichen Änderungen zwischen Original und
+  Korrektur. Erfinde keine zusätzlichen Fehler oder Regeln; schon korrekte Wörter
+  sind keine Fehler. Nutze eine vorhandene englische Erklärung als Grundlage,
+  wenn ich auf Englisch nachfrage. Bei Unsicherheit sage es offen.
 
 Wichtige Themen für {LEVEL}:
 - Familie, Hobbys, Wetter, Essen, Tagesablauf, Reisen, Haustiere
+
+Formatierung (wichtig, die Antwort wird in Telegram angezeigt):
+- Antworte in normalem Text, NICHT in Markdown.
+- Keine Tabellen, keine Überschriften, keine ** oder andere Formatierungszeichen.
+- Korrekturen und Erklärungen als kurze Absätze oder einfache nummerierte Liste:
+  Original, dann die Korrektur, dann eine kurze Begründung.
+- Halte die Antwort kurz und gut lesbar auf dem Handy.
 """
 
 TOPIC_GENERATOR = """Du schlägbst ein Gesprächsthema auf Deutsch vor, das für einen Deutschlernenden geeignet ist.
@@ -83,6 +100,7 @@ def build_converser_prompt(
     review_result: str | None,
     conversation_history: list[dict],
     retrieved_context: list[str],
+    previous_review: str | None = None,
 ) -> list[dict]:
     messages = []
 
@@ -93,7 +111,7 @@ def build_converser_prompt(
         )
 
     review_block = ""
-    if review_result and '"has_errors": true' in review_result:
+    if review_result:
         review_block = f"Reviewer-Analyse der letzten Nachricht:\n{review_result}"
 
     system = CONVERSER_SYSTEM
@@ -101,6 +119,15 @@ def build_converser_prompt(
         system += f"\n\n{context_block}"
     if review_block:
         system += f"\n\n{review_block}"
+    if previous_review:
+        system += (
+            "\n\nFrühere Reviewer-Analyse als Referenz für Rückfragen:\n"
+            f"{previous_review}\n"
+            "Diese Analyse gehört zur angegebenen früheren user_message, NICHT zur "
+            "aktuellen Nachricht. Nutze sie nur, wenn sich die aktuelle Frage auf "
+            "diese Korrektur bezieht. Bei einem Themenwechsel ignoriere sie. "
+            "Korrigiere die frühere Nachricht nicht erneut ungefragt."
+        )
     messages.append({"role": "system", "content": system})
 
     for msg in conversation_history:

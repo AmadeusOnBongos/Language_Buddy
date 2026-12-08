@@ -18,5 +18,21 @@ services:
       timeout: 3s
       retries: 10
 
+  bot:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-language_buddy}:${POSTGRES_PASSWORD:-language_buddy}@db:5432/${POSTGRES_DB:-language_buddy}
+      DATA_DIR: /data
+      TZ: Europe/Berlin
+    volumes:
+      - bot_data:/data
+
 volumes:
   postgres_data:
+  bot_data:
