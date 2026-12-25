@@ -16,7 +16,8 @@ Built as an entry for the Gemma4 hackathon and as a hands-on project for learnin
 
 - Everything above works locally (Windows/any Python 3.10+ machine).
 - **Progress tracking is live** — analytics capture runs against a local Postgres container.
-- **Docker stack is running locally** — bot + Postgres, persistent memory, conversations and proactive delivery are verified. Final phone checks and launching on your own server (VPS + webhook + HTTPS) are next. See the roadmap below.
+- **Dockerization is complete** — bot + Postgres, persistent memory, conversations and proactive delivery were verified locally.
+- **Home deployment is in progress** — Ubuntu, SSH and Docker are ready on the Lenovo. Moving the app and data comes next, followed by public HTTPS and Telegram webhooks.
 
 ## Getting started (run it yourself)
 
@@ -65,8 +66,10 @@ on `/start`, `/bye`, or restart; the saved exchanges remain.
 
 - [x] **Local polish** — scheduler firing verified in polling mode, bug fixes, pinned dependencies
 - [x] **Progress tracking** — Postgres capture of sessions, exchanges, corrections, tokens and nudges
-- [ ] **Dockerize** — container + compose setup with persistent storage
-- [ ] **Deploy** — VPS + Docker + HTTPS webhook (Caddy), provider-agnostic so anyone can self-host
+- [x] **Dockerize** — container + Compose setup with persistent storage
+- [ ] **Deploy to the home server** — migrate configuration and data, verify polling and reboot recovery
+- [ ] **Enable Telegram webhooks** — public HTTPS on the home server via Caddy or an outbound tunnel
+- [ ] **Optional: VPS hosting** — the same Compose stack can move to a rented server later
 - [ ] **Future ideas** — practice streaks, a `/stop` quiet mode, and a small stats site
 
 ## For developers

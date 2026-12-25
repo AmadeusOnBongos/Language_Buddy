@@ -249,7 +249,7 @@ same on your Windows laptop, the Mint laptop, and a VPS. Without it, every
 machine needs Python 3.10, `onnxruntime`'s system libs, matching package
 versions, etc., installed by hand.
 
-**Why this project uses it:** the deployment target is a VPS. Docker guarantees
+**Why this project uses it:** the deployment target is a home Ubuntu server. Docker gives
 the server runs exactly what you tested locally, and `docker compose` runs the
 bot **and** the database together with one command. It's also an explicit
 learning goal of the project.
@@ -617,10 +617,10 @@ If Postgres goes down and returns, the pool reconnects.
 Set by `BOT_MODE`:
 - **Polling** (default locally): the bot repeatedly asks Telegram "any new
   messages?" (`getUpdates`). Simple; no public URL needed.
-- **Webhook** (planned for the VPS): Telegram **posts** updates to your HTTPS
-  endpoint. More efficient and production-appropriate, but Telegram **requires
-  HTTPS**, so it needs a domain and a reverse proxy (Caddy) in front. The bot
-  uses the bot token as a secret URL path.
+- **Webhook** (planned for the home server): Telegram **posts** updates to a
+  public HTTPS endpoint. That endpoint can route to a home computer through
+  Caddy or an outbound tunnel. The current bot uses its token as the URL path,
+  so treat the full webhook URL as a secret. See §9.6.
 
 ### 5.14 Scheduler, job queue, timezone
 
@@ -667,13 +667,13 @@ real queries filter/sort on other columns (`chat_id`, `created_at`, `category`,
   their exchange is deleted; `ON DELETE SET NULL` (sessions, proactive) keeps the
   child but clears the link.
 
-### 5.17 Reverse proxy, HTTPS, Caddy (planned, Phase 3)
+### 5.17 Reverse proxy, HTTPS, Caddy (planned, Phase 4)
 
 A **reverse proxy** sits in front of your app, terminating public HTTPS and
-forwarding to your private service. Planned topology:
-`Caddy (443 public) → bot container (8443 private)`. **Caddy** is chosen because
-it obtains and renews HTTPS certificates automatically with a tiny config.
-This is what makes webhook mode possible (Telegram requires HTTPS).
+forwarding to your private service. With direct hosting this would be
+`Caddy (443 public) → bot container (8443 private)`. Caddy can obtain and renew
+HTTPS certificates automatically when DNS and public routing are in place.
+A managed tunnel can provide public HTTPS instead (see §9.6).
 
 ### 5.18 Provider-agnosticism
 
@@ -764,9 +764,107 @@ First run downloads the embedding model (~80 MB) via FastEmbed.
 
 ## 9. How Docker is used to deploy
 
-The end goal: run this on a VPS with Docker, exposing only HTTPS via Caddy.
+The deployment target is a Lenovo at home. The host is prepared; transferring
+the app and data is next. Polling is the first deployment check, then the bot
+will switch to webhooks over public HTTPS. The portfolio is a separate future
+service.
 
-1. **`Dockerfile` (written in Phase 2B)** — the recipe for the bot image:
+### 9.1 Hardware and Ubuntu installation (complete)
+
+- Second-hand Lenovo V520s (type 10NM), Intel Core i3-7100,
+  8 GB DDR4 RAM, and Gigabit Ethernet. A spare 256 GB SanDisk SATA SSD with
+  Windows 10 was used to verify the machine, then wiped for Ubuntu Server
+  24.04 LTS. The bot calls an external LLM API; it needs no dedicated GPU.
+- On the Windows PC, download the [Ubuntu Server](https://ubuntu.com/download/server)
+  AMD64 ISO (also correct for Intel). In balenaEtcher, use **Flash from file**,
+  select the installer USB, and let it flash and validate. This erases the USB;
+  cancel any Windows prompt to format it afterward.
+- Connect Ethernet, a monitor, and a keyboard. Boot the Lenovo with **F12**,
+  pick the UEFI USB entry, and select **Try or Install Ubuntu Server**. For this
+  setup, use the standard server install, DHCP on wired Ethernet, no proxy,
+  and the default package mirror. Create a hostname and a local user. Select
+  **Install OpenSSH server**; no featured snaps are required.
+- Guided storage used the whole **SanDisk SSD** with LVM. The installer reported
+  238.474 GiB for the nominal 256 GB disk. The Kingston 57.734 GiB device was
+  the installer USB. The default root logical volume (`ubuntu-lv`, mounted at
+  `/`) was 100 GiB, leaving roughly 135 GiB free in `ubuntu-vg`. In **Used
+  devices**, edit `ubuntu-lv` and allocate the available capacity (roughly
+  235 GiB); keep ext4 and mount point `/`. Leave `/boot` and `/boot/efi` in
+  place. The SSD/LVM group disappearing from **Available devices** is expected
+  once there is no more space to allocate. Confirm the wipe only after checking
+  the SSD is the intended target.
+- The **Installation complete!** heading and **Reboot Now** button indicate
+  success, even if the last visible log line is a Subiquity step such as
+  `subiquity/Late/run_user_supplied`. Choose **Reboot Now** and remove the USB
+  when prompted. The owner logged in successfully after reboot.
+
+### 9.2 SSH, updates, and reboot (complete)
+
+Run `hostname -I` on the Lenovo to find its LAN address. From Windows
+PowerShell on the same network, connect with:
+
+```powershell
+ssh yourusername@192.168.x.x
+```
+
+Replace the placeholders with the Ubuntu username and LAN IP. On the first
+connection, confirm the server's host key; password entry shows no characters.
+After connecting, the owner ran:
+
+```bash
+sudo apt update
+sudo apt upgrade
+sudo reboot
+```
+
+The reboot disconnects SSH; reconnect once the server is back. The monitor can
+stay at the text login prompt: SSH and system services run without anyone
+logging in locally. A router DHCP reservation and SSH keys are useful later;
+neither was confirmed during this setup.
+
+### 9.3 Docker Engine and Compose (complete)
+
+The server uses Docker Engine and the Compose plugin from
+[Docker's official Ubuntu APT repository](https://docs.docker.com/engine/install/ubuntu/).
+Run these commands over SSH on Ubuntu:
+
+```bash
+sudo apt update
+sudo apt install ca-certificates curl
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+```
+
+Add the repository with this full block, including the final `EOF`:
+
+```bash
+sudo tee /etc/apt/sources.list.d/docker.sources <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+```
+
+```bash
+sudo apt update
+sudo apt install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo systemctl enable --now docker
+sudo docker run --rm hello-world
+sudo docker compose version
+```
+
+The APT source tells Ubuntu where to get Docker packages and which key to use
+to verify them. `enable --now` enables startup at boot and starts the service
+immediately. The owner confirmed both Docker checks passed. Server commands
+use `sudo`; no Docker group membership change was required.
+
+### 9.4 How the app is packaged (complete)
+
+1. **`Dockerfile`** — the recipe for the bot image:
    - `FROM python:3.10-slim` — small Debian base with Python 3.10.
    - `RUN apt-get install libgomp1` — the one OS library `onnxruntime` needs.
    - `COPY requirements.txt` + `RUN pip install -r requirements.txt` — done in a
@@ -785,25 +883,79 @@ The end goal: run this on a VPS with Docker, exposing only HTTPS via Caddy.
      never baked into the image. With no `.env` file *inside* the image,
      pydantic reads these process env vars instead.
    - `environment:` overrides — `DATABASE_URL` host becomes `db` (the service name
-     on the Docker network), `DATA_DIR=/data`, `TZ=Europe/Berlin`. Precedence:
-     image `ENV` < `env_file` < `environment` < shell.
+      on the Docker network), `DATA_DIR=/data`, `TZ=Europe/Berlin`. Compose's
+      `environment:` entries override values from the service's `env_file`.
    - `volumes: bot_data:/data` — one volume holding `chroma_data/`,
      `chat_id.txt`, `bot.log`, and `fastembed_cache/`, so memory/data survive
      container recreation.
-   `docker compose up` runs both services exactly as production will.
-3. **Get the image onto the server**: simplest is to clone the repo there and
-   `docker compose up -d --build`. Alternative: push to a registry and pull.
-4. **Run detached**: `docker compose up -d`; `restart: unless-stopped` keeps it
-   alive across reboots/crashes.
-5. **Front it with Caddy** (Phase 3): `Caddy (443 public) → bot (8443 private)`,
-   set `BOT_MODE=webhook`, `WEBHOOK_URL=https://<domain>`, register the webhook.
-6. **Persist data**: volumes for Postgres, `DATA_DIR`, and the embedding model
-   cache so rebuilds don't lose history or re-download the model.
-7. **Operate**: `docker compose logs -f`, `docker compose ps`,
-   `docker compose exec db psql -U language_buddy -d language_buddy`.
+   - `postgres_data` holds Postgres separately. The `db` service's published
+     port is bound to `127.0.0.1:5432` on the host; the bot reaches `db` over
+     the Compose network.
 
-Mental model: **image = shippable artifact**, **compose = the stack as code**,
-**volumes = what must survive**, **reverse proxy = the safe front door**.
+### 9.5 App and data migration (next)
+
+1. Confirm the latest Git commit has been pushed. Install Git if needed
+   (`sudo apt install git`) and clone the repository on Ubuntu. Check
+   `git log -1 --oneline` and `ls Dockerfile docker-compose.yml` in the clone.
+   The clone has not been confirmed yet.
+2. The owner transfers or recreates `.env` privately, with `BOT_MODE=polling`
+   for the first check. Git carries code, while `.env` carries credentials and
+   named volumes carry data.
+3. The Windows bot is already stopped. Make a logical Postgres backup with
+   `pg_dump` against the source database service. Archive `chroma_data/` and
+   `chat_id.txt` from `bot_data` while the bot is stopped. Copy the archives over
+   SSH, restore Postgres and the bot data into their respective destination
+   volumes, and keep the original Windows data intact. The embedding cache can
+   be copied or rebuilt; old `bot.log` files are unnecessary and may contain
+   the Telegram token.
+4. Once restored, run `sudo docker compose up -d --build` from the Ubuntu clone
+   and confirm Windows stays stopped. Verify the restored Postgres and Chroma
+   history, a fresh Telegram correction and English follow-up, and a proactive
+   send and reply. Reboot and confirm it comes back. Keep the PC powered on and
+   awake, and set up and test backups stored outside the server SSD.
+
+For regular use, run these from the project directory (prefix with `sudo` on
+the Lenovo):
+
+| Action | Command |
+| --- | --- |
+| Start the stack in the background | `docker compose up -d` |
+| See what is running | `docker compose ps` |
+| Stop it and keep the data | `docker compose stop` |
+| Stop only the bot | `docker compose stop bot` |
+| Restart the bot with the existing image | `docker compose restart bot` |
+| Rebuild after a code change | `docker compose up -d --build bot` |
+
+Closing SSH leaves detached containers running. Compose's `restart:
+unless-stopped` policy brings running services back when Docker restarts;
+explicitly stopped services stay stopped. Avoid `docker compose down -v`
+unless you intend to delete the volumes. Redact Telegram tokens from logs
+before sharing.
+
+Telegram `/start` saves the chat ID for proactive messages, resets in-memory
+chat state, and sends a welcome message. It needs a running bot and does not
+erase Chroma or Postgres. `/bye` resets the short-term state and says goodbye;
+it does not disable proactive sends.
+
+### 9.6 Domain, public HTTPS, and webhooks (planned)
+
+The domain registration is independent of where the app runs. A future
+portfolio can use `example.com` and the bot `bot.example.com`. You can buy one
+domain, create separate DNS records, and route each hostname to its service.
+No domain or inbound ports are needed for polling.
+
+| Route | How Telegram reaches the home server | What to check |
+| --- | --- | --- |
+| Direct hosting with Caddy | Public DNS → home router → Caddy → private bot port | Public IP and router access, port forwarding for 80/443 when using IPv4, dynamic DNS if the public IP changes. CGNAT or DS-Lite can prevent inbound IPv4; check IPv6 reachability separately. |
+| Outbound tunnel | Public HTTPS hostname → tunnel provider → connector on the home network → bot | A stable custom hostname and DNS supported by the provider. The connector opens the connection; no inbound router forwarding is needed. |
+
+After the public route is ready, keep the Postgres and internal bot ports
+private, set `BOT_MODE=webhook` and `WEBHOOK_URL` to the public HTTPS base URL.
+`app/bot.py` appends the token-based path and registers it when the bot
+starts. Check `getWebhookInfo` without sharing the full URL; send a real
+Telegram message and verify delivery after restart. The current Compose file
+has neither Caddy nor a tunnel configured. A VPS remains an alternative if
+the owner later wants to move hosting away from home.
 
 ---
 
@@ -811,9 +963,9 @@ Mental model: **image = shippable artifact**, **compose = the stack as code**,
 
 | Decision | Choice | Why |
 | --- | --- | --- |
-| Deploy target | VPS + Docker | Learning backend; cheap; portable |
-| Telegram mode | Webhook (production) | More backend learning; needs HTTPS |
-| Reverse proxy | Caddy | Automatic HTTPS/cert renewal, tiny config |
+| Deploy target | Lenovo home server + Ubuntu + Docker | Reuse existing hardware; Compose stays portable |
+| Telegram mode | Polling for migration checks, then webhook | Verify the home stack first, then learn public HTTPS deployment |
+| Public HTTPS | Direct Caddy hosting or outbound tunnel (undecided) | Depends on public reachability and router access |
 | Timezone | `Europe/Berlin` | Owner's wall clock; set `TZ` in container |
 | Analytics DB | Postgres | Learning goal; opens `pgvector` path |
 | Capture timing | Now, dashboard later | Accumulate history from day one |
@@ -906,6 +1058,9 @@ questions must be appended here (and their answers folded into the doc).
 | 15 | Was the incorrect English grammar explanation a model problem? | §5.11: the saved reviewer explanation was correct, but the converser invented a confused extra claim. Follow-ups now receive the latest structured correction as reference; this reduces drift without guaranteeing correctness. |
 | 16 | Is RAG working, and why didn't the next proactive question remember that I was sick? | §5.10 and §4.4: storage and direct retrieval were verified; the old proactive path received topic labels only. It now receives recent timestamped exchange text. |
 | 17 | When is a conversation saved? | §4.3 and §5.10: each generated message/reply pair is saved immediately, before Telegram delivery, not at conversation end. |
+| 18 | How do I start and stop the server, and what does Telegram `/start` do? | §9.5: Compose controls the process; `/start` sets the proactive destination and resets short-term chat state. |
+| 19 | Can I use a spare PC instead of a VPS, and how do I set it up? | §9.1–§9.5: hardware, Ubuntu, SSH, Docker, and app migration. |
+| 20 | Can webhooks work at home, and how would a domain work for the bot and portfolio? | §5.13 and §9.6: a public HTTPS hostname can reach the home server directly or through an outbound tunnel. |
 
 If anything here is still unclear, that means the doc needs expanding — note it
 and update the relevant section.
@@ -918,9 +1073,11 @@ These are intentionally not explained in depth yet because they aren't built or
 finalized. When implemented, add a detailed section (what it is, tools, how it
 works) and update this list:
 
-- **Caddy / HTTPS / webhook registration** (Phase 3) — reverse-proxy config,
+- **Public HTTPS / webhook registration** (Phase 4) — chosen public route,
   certificates, `getWebhookInfo`.
-- **VPS provisioning & deployment runbook** (Phase 4) — firewall, SSH, backups.
+- **Home-server migration and backup restore** (Phase 3) — actual transfer and
+  restore commands to record once verified.
+- **Portfolio hosting and optional VPS provisioning** — separate future work.
 - **Streamlit analytics dashboard** (Phase 5) — SQL views for streaks, error
   rates, nudge effectiveness.
 - **Schema migrations (Alembic)** — versioned schema changes.

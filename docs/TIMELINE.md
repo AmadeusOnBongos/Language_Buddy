@@ -1,7 +1,7 @@
 # Language_Buddy — Project Timeline & Plan
 
-Last updated: 2026-12-08
-Branch: `main` · Docker/reviewer fixes in history · contextual proactive updates in working tree
+Last updated: 2026-12-25
+Branch: `main` · Phase 2A in `9c66608` · Docker/reviewer fixes in `0c4138b` · contextual proactive updates in `a635de2`
 
 This file is the **self-contained project memory**. If you are returning after
 months, read this first, then `AGENTS.md` (fast architecture reference) and
@@ -37,15 +37,21 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
 - **Phase 0, Phase 1 and Phase 2A are complete.** The bot runs locally in
   polling mode, the scheduler fires, RAG works, and every exchange is captured
   in Postgres.
-- **Deployment has NOT happened.** No domain, HTTPS or VPS yet.
-- **Phase 2B is in progress:** Docker build/startup, real conversations, proactive
-  delivery, live error capture, and bot-data persistence across recreation work.
+- **Phase 2B is complete:** Docker build/startup, real conversations, proactive
+  delivery, live error capture, and bot-data persistence across recreation were verified.
   Follow-up explanation grounding is rebuilt and running; a live model check
   passed, with fresh phone verification pending. Occasional Markdown remains.
-- **Contextual proactive messages are running:** recent Chroma text/timestamps
+- **Contextual proactive messages are implemented and verified:** recent Chroma text/timestamps
   now inform openers; retrieval ranking and live illness/recovery/stale/repetition
   samples verified. First production send accepted by Telegram and saved as
   proactive row #4; all four Chroma exchanges survived recreation.
+- **Phase 3 is in progress:** the Lenovo home server has Ubuntu, working SSH, and
+  verified Docker Engine and Compose. The owner confirmed the Windows bot is
+  stopped. The server clone, configuration transfer, data restore, and first
+  application run are still unverified.
+- **Phase 4 is planned:** Telegram webhooks over public HTTPS on the home server.
+  No domain or public endpoint has been set up; direct Caddy hosting versus an
+  outbound tunnel is still open. VPS hosting is an optional future alternative.
 - **Dashboard has NOT started.** Capture is live, so history accumulates now.
 - **Fresh phone/reviewer capture checks remain** — see §9 "Outstanding verification".
 
@@ -141,9 +147,9 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
 
 | Decision | Choice | Why |
 | --- | --- | --- |
-| Deploy target | VPS + Docker | Learning backend; cheap; portable |
-| Telegram mode | **Webhook** (not polling) | More backend learning; requires HTTPS |
-| Reverse proxy | **Caddy** | Automatic HTTPS/cert renewal, tiny config |
+| Deploy target | Lenovo home server + Ubuntu + Docker | Reuse existing hardware; VPS remains optional |
+| Telegram mode | Polling for migration verification; webhook as the next milestone | Verify the move independently of DNS and HTTPS, then learn webhook deployment |
+| Public HTTPS | Caddy for direct hosting, or an outbound tunnel | Choose after checking ISP reachability and router access |
 | Timezone | `Europe/Berlin` | Owner's wall clock; set `TZ` in container |
 | `main.py` | Deleted | Unused scaffold; no FastAPI needed — PTB serves its own webhook |
 | Venv folder | `.venv` everywhere | Python default, editor auto-detect, matches Mint laptop |
@@ -191,7 +197,7 @@ split recency into SQL.
 | `app/db.py` | `AnalyticsStore`: sessions, exchanges, errors, `llm_calls`, proactive rows |
 | `app/schema.sql` | Idempotent schema applied at analytics startup |
 | `app/paths.py` | `DATA_DIR` + `data_path()` |
-| `docker-compose.yml` | Local `db` service (bot service in 2B) |
+| `docker-compose.yml` | `db` and `bot` services with named volumes |
 | `app/prompts.py` | Reviewer/converser/topic prompts + builders |
 | `app/config.py` | `Settings` (ignores Compose-only `POSTGRES_*`) |
 | `run_bot.{sh,ps1,cmd}` | Launchers (`.venv`, `python -m app.bot`) |
@@ -206,7 +212,7 @@ persists every error with category/severity plus per-call model/token usage.
 
 ### Phase 1 — Local verify + tidy ✅ DONE (`aff2e2f`)
 
-### Phase 2A — Postgres + capture ✅ DONE (uncommitted)
+### Phase 2A — Postgres + capture ✅ DONE (`9c66608`)
 
 What shipped (details in §3): `db` compose service, `schema.sql`, `db.py`
 (`AnalyticsStore` on psycopg v3 + pool), reviewer `category`, `llm_calls` token
@@ -214,14 +220,14 @@ usage, live capture in `conversation.py`, proactive logging in `scheduler.py`,
 `DATA_DIR` refactor, and non-blocking/degrading error handling. Verified with
 synthetic data, a real Groq round-trip, and DB-down tests.
 
-### Phase 2B — Dockerize bot ← IN PROGRESS
+### Phase 2B — Dockerize bot ✅ DONE (`0c4138b`)
 
-- `Dockerfile` — WRITTEN: `python:3.10-slim` + `libgomp1` for onnxruntime,
+- `Dockerfile` — `python:3.10-slim` + `libgomp1` for onnxruntime,
   `requirements.txt` installed in a cached layer, `COPY app`, `CMD python -m
   app.bot`; `FASTEMBED_CACHE_PATH=/data/fastembed_cache`.
-- `.dockerignore` — WRITTEN: excludes `.venv`, `venv`, `__pycache__`, `.git`,
+- `.dockerignore` — excludes `.venv`, `venv`, `__pycache__`, `.git`,
   `chroma_data`, logs, `.env`, `chat_id.txt`, `data/`, docs.
-- Compose `bot` service — WRITTEN: `build: .`, `depends_on: db (healthy)`,
+- Compose `bot` service — `build: .`, `depends_on: db (healthy)`,
   `env_file: .env`, overrides `DATABASE_URL`→`db`, `DATA_DIR=/data`,
   `TZ=Europe/Berlin`; `bot_data` volume holds chroma/chat_id/log/embedding cache.
 - VERIFIED: stack builds/boots in polling mode; owner received real replies,
@@ -251,8 +257,9 @@ synthetic data, a real Groq round-trip, and DB-down tests.
 - VERIFIED: mocked retention/replacement/isolation/reset/analytics checks and
   one live English explanation (correct `meinem` → `meinen` explanation; still
   used bold markers). Rebuilt bot polls successfully with all four Chroma entries.
-- PENDING: phone verification of the grounded follow-up explanation after rebuild.
-- Contextual proactive messaging (2026-12-08): direct live Chroma searches ranked
+- Separate application follow-up: phone verification of the grounded explanation
+  after rebuild is still open and can be checked during home-server verification.
+- Contextual proactive messaging (2026-12-08, `a635de2`): direct live Chroma searches ranked
   the illness exchange #1 for three health queries (distances 0.3149, 0.3374,
   0.5164). Storage/retrieval worked; the old proactive generator used topic labels
   only and never received the illness text.
@@ -280,16 +287,47 @@ synthetic data, a real Groq round-trip, and DB-down tests.
   returned Telegram 200 and saved Postgres row #4; four exchanges and one error
   remain, confirming diagnostics did not add synthetic learning history.
 
-### Phase 3 — Webhook + HTTPS (Caddy)
+### Phase 3 — Deploy on the home server ← IN PROGRESS
 
-Topology: `Caddy (443 public) → bot container (8443 private)`.
-Set `BOT_MODE=webhook`, `WEBHOOK_URL=https://<domain>`, `TZ=Europe/Berlin`;
-register webhook; verify with `getWebhookInfo`.
+**2026-12-25 status:** The owner chose a second-hand Lenovo V520s
+(type 10NM, i3-7100, 8 GB RAM, wired Ethernet) and reused a working 256 GB
+SanDisk SATA SSD. Ubuntu Server 24.04 LTS was installed from a balenaEtcher USB,
+replacing Windows 10. The guided LVM layout was expanded from 100 GiB for `/`
+to roughly 235 GiB, keeping separate `/boot` and `/boot/efi`. OpenSSH works from
+the Windows dev PC; the server was updated, rebooted, and reached over SSH again.
+Docker Engine and Compose were installed from Docker's official APT repository.
+Docker startup was enabled; `hello-world` and `docker compose version` passed.
+See [Project Guide §9](PROJECT_GUIDE.md#9-how-docker-is-used-to-deploy) for the
+full setup.
 
-### Phase 4 — Deploy to VPS
+Next, in order:
+1. Confirm the latest commit is available on GitHub and that the server clone
+   has it. Cloning was suggested but has not been confirmed.
+2. The owner transfers or recreates `.env` privately with polling enabled.
+   The Windows bot is already stopped. Make a logical Postgres backup and
+   archive Chroma and `chat_id.txt` from `bot_data` while the bot is stopped.
+   Restore both stores on Ubuntu and retain the Windows copies as a fallback.
+3. Start the Ubuntu stack as the only polling instance. Compare restored data,
+   test Telegram replies, corrections, English follow-ups and proactive replies,
+   then verify the stack comes back after a server reboot.
+4. Arrange backups outside the server SSD and test a restore. Reserve a stable
+   LAN address and set up SSH key access. No public networking is required for
+   this phase.
 
-Provider-agnostic steps in the README: firewall 22/80/443, SSH keys, clone,
-`.env`, `docker compose up -d`, logs. Full phone→bot loop test.
+### Phase 4 — Public HTTPS + Telegram webhooks on the home server
+
+Choose a hostname and check ISP reachability, including CGNAT/DS-Lite, and router
+access. For direct hosting, point DNS at the home connection (use dynamic DNS
+if needed), forward the required ports to Caddy, and route
+`Caddy (public HTTPS) → bot container (private 8443)`. An outbound tunnel can
+provide a stable public HTTPS hostname without inbound router forwarding.
+
+Keep Postgres and the bot's internal port private. Once the public route works,
+set `BOT_MODE=webhook` and `WEBHOOK_URL` to the public HTTPS base URL. The app
+appends its current token-based path and registers it on startup. Keep that
+full URL out of shared logs. Check `getWebhookInfo`, send a Telegram test
+message, and verify delivery after restart. A future portfolio can use the
+same domain on a separate hostname; it is not required for the bot.
 
 ### Phase 5 — Streamlit dashboard
 
@@ -302,7 +340,10 @@ proactive nudge effectiveness (sent vs replied, time-to-reply).
 Deploy docs, optional Docker healthcheck, practice streaks, `/stop` quiet mode,
 potential Chroma → pgvector consolidation.
 
-### Reference: cheap hosting options (from earlier research)
+### Optional future alternative: VPS hosting
+
+The same Compose stack can move to a VPS later if the owner wants it. The
+following pricing examples are from earlier research, not a current comparison.
 
 | Option | Cost | Notes |
 | --- | --- | --- |
@@ -396,6 +437,9 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
       empty after rebuild, so asking about the old sentence alone is insufficient
       to verify this new reference path.
 - [ ] Occasional bold/italic Markdown markers remain despite the prompt instruction.
+- [ ] Restore both data stores on Ubuntu and verify the phone-to-bot loop and
+      automatic startup after reboot.
+- [ ] Verify public HTTPS and webhook delivery once that phase is implemented.
 - [ ] If anything misbehaves, check `bot.log` tail and reply quality.
 
 ---
@@ -416,8 +460,10 @@ source .venv/bin/activate
 python -m app.bot
 ```
 
-For the Docker stack, use `docker compose up -d --build bot` instead of launching
-a second local poller. Finish §9, then proceed to Phase 3 (Caddy/webhook/HTTPS).
+For current deployment work, resume at Phase 3: prepare the clone and migrate
+configuration and data before starting the bot on Ubuntu. Run only one poller
+for the token. Use §9 for verification, then proceed to Phase 4 (public HTTPS
+and webhooks).
 
 **Defaults already chosen** (unless the owner changes them): psycopg v3 sync +
 `asyncio.to_thread`; no ORM; no Alembic yet; do the `DATA_DIR` refactor now;
