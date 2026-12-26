@@ -29,12 +29,12 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 - Follow-up explanation grounding (2026-12-08): latest usable correction and source sentence retained per chat in `_latest_reviews`. Clean/invalid follow-up reviews preserve it; new corrections replace it; `/start`, `/bye`, and process restart clear it. Converser receives it as historical reference only when no current error review exists, and is instructed to explain actual changes using the stored explanations. Mocked isolation/reset/no-duplicate-capture checks passed; one live English explanation was correct. Fresh phone follow-up verification pending.
 - Contextual proactive messages (2026-12-08): newest 10 Chroma exchanges supply personal context only within 48h (aware, valid, nonfuture timestamps); source text is capped at 1500 characters per user/bot message. Generator gets current local time and the last five sent questions within 48h, favours an unresolved personal follow-up, respects newer updates, and falls back to a neutral fresh-topic prompt without recent context. Successful sends call `remember_proactive_message()`; failures do not enter history. Per-chat sent-question state resets with history/restart. Mocked time-boundary/send-failure/context checks and live illness/recovery/stale/repetition checks passed. Reply retrieval logs IDs and cosine distances; illness ranked #1 for three health queries on the four-entry live collection.
 - Dockerization (Phase 2B) is **done**: the Compose stack builds and runs, and live replies, error capture, proactive delivery, and persistence across container recreation were verified. The outstanding phone test of grounded explanations is application validation.
+- Home deployment (Phase 3) is **done** in polling mode. The Ubuntu Lenovo received the code, configuration, Postgres history, Chroma data, and saved chat ID. Telegram replies and reboot recovery were confirmed. See `docs/MIGRATION_LOCAL.md` for the repeatable setup and restore procedure.
 
 ### Not done / planned (see roadmap at bottom)
 - Phase 2A (analytics capture) is **done and verified**: schema, `AnalyticsStore`, reviewer `category`, token usage (`llm_calls`), session gap heuristic, proactive reply linking, `DATA_DIR` refactor, and the `db` compose service. Verified with synthetic data, a real Groq round-trip, DB-down degradation, and pool recovery.
-- Home deployment (Phase 3) is **in progress**: the Lenovo has Ubuntu Server 24.04 LTS, working OpenSSH, and verified Docker Engine and Compose. The owner confirmed the Windows bot is stopped. Server clone, private configuration transfer, Postgres/Chroma restore, and first bot run have not been verified. See `docs/PROJECT_GUIDE.md` §9 for the setup and `docs/TIMELINE.md` §6 for the migration sequence.
-- Home-server webhooks (Phase 4) are **planned** after migration. Choose direct Caddy hosting or an outbound tunnel based on ISP/router reachability. A VPS is an optional future hosting alternative.
-- Full scheduler loop is verified: owner received a proactive topic; after the latest rebuild Telegram again accepted `sendMessage` successfully.
+- Home-server webhooks (Phase 4) are **planned**. Choose direct Caddy hosting or an outbound tunnel based on ISP/router reachability. A VPS is an optional future hosting alternative.
+- The scheduler loop was verified on the Windows stack. Proactive delivery during waking hours on the Lenovo is still to be confirmed.
 - Analytics dashboard (Streamlit) is **not** implemented yet. Postgres now accumulates history from day one.
 - No tests, no lint/typecheck config in the repo yet.
 
@@ -61,6 +61,7 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 | `.env.example` | Template for config (copy to `.env`). |
 | `docs/TIMELINE.md` | Full project history, decisions, phase-by-phase plan, analytics design, consolidated gotchas. Read this after a long break. |
 | `docs/PROJECT_GUIDE.md` | Plain-language wiki: how the parts fit, file-by-file reference, and concept explainers (Docker, Compose, Postgres, RAG, vector DBs, async, etc.) plus a Q&A log. Read when confused about a concept. |
+| `docs/MIGRATION_LOCAL.md` | Home-server migration runbook: Ubuntu, SSH, Docker, configuration, backups, restore, cutover, and verification. |
 
 ## Running locally
 
@@ -115,13 +116,14 @@ Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PRO
 2. **Update `README.md` whenever a MAJOR feature or change is implemented** so the user-facing story stays current. (Minor fixes don't require a README change.)
 3. **Keep `docs/TIMELINE.md` current** — update its status snapshot and roadmap as phases advance. It is the durable project memory across sessions/workstations.
 4. **Maintain `docs/PROJECT_GUIDE.md`** — the plain-language explainer/wiki. If the owner asks a new conceptual question, record it in the guide's Questions & Answers log and make sure the answer is documented. Whenever a new feature, tool, or technology is added to the project, add an explanation (what it is, what tools it uses, how it works) to the guide. Keep it detailed enough to serve as the owner's personal project wiki.
+5. **Update `docs/MIGRATION_LOCAL.md` in the same change whenever development affects migration.** Keep prerequisites, configuration, Compose services and volumes, backup/restore commands, cutover, and verification steps consistent with the code. VPS migration would have a separate `MIGRATION_VPS.md` guide if pursued.
 
 ## Roadmap (incremental) — full detail in `docs/TIMELINE.md`
 
 1. **Verify locally & tidy** — DONE: scheduler firing and proactive phone delivery verified; `get_recent_exchanges()` ordering fixed; `main.py` deleted; `run_bot.sh` fixed + `run_bot.ps1`/`.cmd` added; `requirements.txt` pinned.
 2. **Analytics capture (Phase 2A)** — DONE: `schema.sql`, `db.py` `AnalyticsStore`, reviewer `category`, per-call token usage, `DATA_DIR`, `db` compose service, verified.
 3. **Dockerize bot (Phase 2B)** — DONE: stack builds/runs, and bot data survives recreation.
-4. **Home-server deployment (Phase 3)** — IN PROGRESS: Ubuntu, SSH and Docker ready; migrate configuration and data, verify polling and reboot recovery, and test backups.
+4. **Home-server deployment (Phase 3)** — DONE: configuration and data migrated, with polling and reboot recovery verified. Keep the migration runbook current and arrange recurring off-host backups.
 5. **Home-server webhook + HTTPS (Phase 4)** — choose a public HTTPS route (direct Caddy or outbound tunnel), set `BOT_MODE=webhook` and `WEBHOOK_URL`, and verify delivery via `getWebhookInfo` and Telegram. Portfolio hosting can follow separately.
 6. **Streamlit dashboard (Phase 5)** — read-only Postgres views: activity/streak, session length, topic spread, errors by severity/category, nudge effectiveness.
 7. **Polish (Phase 6)** — optional Docker healthcheck, `/stop` quiet mode, Chroma → pgvector consolidation, or VPS hosting as an alternative.

@@ -626,9 +626,13 @@ Set by `BOT_MODE`:
 
 `python-telegram-bot[job-queue]` provides `Application.job_queue` for timed jobs.
 `schedule_next` uses `run_once(..., delay_seconds, name="proactive_message")` and
-each run schedules the next. Delays: first run 5s; normally a random
+each run schedules the next. Delays: first check 5s after startup; normally a random
 `SCHEDULE_MIN_INTERVAL_MINUTES`–`SCHEDULE_MAX_INTERVAL_MINUTES` (60–240);
 outside waking hours, 30 minutes.
+
+The startup check still needs a saved chat ID and must be within waking hours
+to send. A 30-minute retry is logged, but the randomly chosen next run is not
+currently exposed in a command or log line.
 
 `is_waking_hours()` uses `ZoneInfo(settings.timezone)` (default
 `Europe/Berlin`) so the window (default 9–22) matches the owner's wall clock
@@ -764,10 +768,10 @@ First run downloads the embedding model (~80 MB) via FastEmbed.
 
 ## 9. How Docker is used to deploy
 
-The deployment target is a Lenovo at home. The host is prepared; transferring
-the app and data is next. Polling is the first deployment check, then the bot
-will switch to webhooks over public HTTPS. The portfolio is a separate future
-service.
+The bot runs on a Lenovo at home. The application and data were migrated and
+polling survived a reboot. Public HTTPS and webhooks are the next deployment
+milestone; the portfolio is a separate future service. For the complete
+command sequence on a replacement machine, use [MIGRATION_LOCAL](MIGRATION_LOCAL.md).
 
 ### 9.1 Hardware and Ubuntu installation (complete)
 
@@ -892,27 +896,19 @@ use `sudo`; no Docker group membership change was required.
      port is bound to `127.0.0.1:5432` on the host; the bot reaches `db` over
      the Compose network.
 
-### 9.5 App and data migration (next)
+### 9.5 App and data migration (complete)
 
-1. Confirm the latest Git commit has been pushed. Install Git if needed
-   (`sudo apt install git`) and clone the repository on Ubuntu. Check
-   `git log -1 --oneline` and `ls Dockerfile docker-compose.yml` in the clone.
-   The clone has not been confirmed yet.
-2. The owner transfers or recreates `.env` privately, with `BOT_MODE=polling`
-   for the first check. Git carries code, while `.env` carries credentials and
-   named volumes carry data.
-3. The Windows bot is already stopped. Make a logical Postgres backup with
-   `pg_dump` against the source database service. Archive `chroma_data/` and
-   `chat_id.txt` from `bot_data` while the bot is stopped. Copy the archives over
-   SSH, restore Postgres and the bot data into their respective destination
-   volumes, and keep the original Windows data intact. The embedding cache can
-   be copied or rebuilt; old `bot.log` files are unnecessary and may contain
-   the Telegram token.
-4. Once restored, run `sudo docker compose up -d --build` from the Ubuntu clone
-   and confirm Windows stays stopped. Verify the restored Postgres and Chroma
-   history, a fresh Telegram correction and English follow-up, and a proactive
-   send and reply. Reboot and confirm it comes back. Keep the PC powered on and
-   awake, and set up and test backups stored outside the server SSD.
+Git carried the application code, `.env` supplied the credentials, and two
+backups moved the data. A logical `pg_dump` preserved analytics; a `tar` archive
+from the stopped bot preserved `chroma_data/` and `chat_id.txt`. Both were
+transferred over SSH and restored before starting the new poller, with the old
+bot stopped. The embedding cache could be rebuilt and the old logs weren't
+needed. Telegram replies and reboot recovery were verified on Ubuntu.
+
+The first Telegram test failed with a Groq `401 Invalid API Key` after Chroma
+retrieval succeeded. Correcting `.env` and recreating the bot container fixed it.
+A restart alone doesn't reload the environment file. See
+[MIGRATION_LOCAL](MIGRATION_LOCAL.md) for the full procedure and troubleshooting.
 
 For regular use, run these from the project directory (prefix with `sudo` on
 the Lenovo):
@@ -1061,6 +1057,7 @@ questions must be appended here (and their answers folded into the doc).
 | 18 | How do I start and stop the server, and what does Telegram `/start` do? | §9.5: Compose controls the process; `/start` sets the proactive destination and resets short-term chat state. |
 | 19 | Can I use a spare PC instead of a VPS, and how do I set it up? | §9.1–§9.5: hardware, Ubuntu, SSH, Docker, and app migration. |
 | 20 | Can webhooks work at home, and how would a domain work for the bot and portfolio? | §5.13 and §9.6: a public HTTPS hostname can reach the home server directly or through an outbound tunnel. |
+| 21 | Why didn't restarting the server send a proactive message? Can I see the next scheduled time? | §5.14: a startup check still obeys waking hours. The logs show 30-minute retries, but the randomly chosen next run is not currently exposed. |
 
 If anything here is still unclear, that means the doc needs expanding — note it
 and update the relevant section.
@@ -1075,8 +1072,8 @@ works) and update this list:
 
 - **Public HTTPS / webhook registration** (Phase 4) — chosen public route,
   certificates, `getWebhookInfo`.
-- **Home-server migration and backup restore** (Phase 3) — actual transfer and
-  restore commands to record once verified.
+- **Recurring off-host backups** — the one-time transfer and restore are
+  documented in [MIGRATION_LOCAL](MIGRATION_LOCAL.md).
 - **Portfolio hosting and optional VPS provisioning** — separate future work.
 - **Streamlit analytics dashboard** (Phase 5) — SQL views for streaks, error
   rates, nudge effectiveness.

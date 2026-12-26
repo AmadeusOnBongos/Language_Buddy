@@ -1,6 +1,6 @@
 # Language_Buddy — Project Timeline & Plan
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 Branch: `main` · Phase 2A in `9c66608` · Docker/reviewer fixes in `0c4138b` · contextual proactive updates in `a635de2`
 
 This file is the **self-contained project memory**. If you are returning after
@@ -45,10 +45,9 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
   now inform openers; retrieval ranking and live illness/recovery/stale/repetition
   samples verified. First production send accepted by Telegram and saved as
   proactive row #4; all four Chroma exchanges survived recreation.
-- **Phase 3 is in progress:** the Lenovo home server has Ubuntu, working SSH, and
-  verified Docker Engine and Compose. The owner confirmed the Windows bot is
-  stopped. The server clone, configuration transfer, data restore, and first
-  application run are still unverified.
+- **Phase 3 is complete:** the Lenovo runs the migrated bot in polling mode.
+  The owner confirmed normal replies and reboot recovery. The
+  [local migration runbook](MIGRATION_LOCAL.md) records setup through cutover.
 - **Phase 4 is planned:** Telegram webhooks over public HTTPS on the home server.
   No domain or public endpoint has been set up; direct Caddy hosting versus an
   outbound tunnel is still open. VPS hosting is an optional future alternative.
@@ -287,7 +286,7 @@ synthetic data, a real Groq round-trip, and DB-down tests.
   returned Telegram 200 and saved Postgres row #4; four exchanges and one error
   remain, confirming diagnostics did not add synthetic learning history.
 
-### Phase 3 — Deploy on the home server ← IN PROGRESS
+### Phase 3 — Deploy on the home server ✅ DONE
 
 **2026-12-25 status:** The owner chose a second-hand Lenovo V520s
 (type 10NM, i3-7100, 8 GB RAM, wired Ethernet) and reused a working 256 GB
@@ -297,22 +296,19 @@ to roughly 235 GiB, keeping separate `/boot` and `/boot/efi`. OpenSSH works from
 the Windows dev PC; the server was updated, rebooted, and reached over SSH again.
 Docker Engine and Compose were installed from Docker's official APT repository.
 Docker startup was enabled; `hello-world` and `docker compose version` passed.
-See [Project Guide §9](PROJECT_GUIDE.md#9-how-docker-is-used-to-deploy) for the
-full setup.
 
-Next, in order:
-1. Confirm the latest commit is available on GitHub and that the server clone
-   has it. Cloning was suggested but has not been confirmed.
-2. The owner transfers or recreates `.env` privately with polling enabled.
-   The Windows bot is already stopped. Make a logical Postgres backup and
-   archive Chroma and `chat_id.txt` from `bot_data` while the bot is stopped.
-   Restore both stores on Ubuntu and retain the Windows copies as a fallback.
-3. Start the Ubuntu stack as the only polling instance. Compare restored data,
-   test Telegram replies, corrections, English follow-ups and proactive replies,
-   then verify the stack comes back after a server reboot.
-4. Arrange backups outside the server SSD and test a restore. Reserve a stable
-   LAN address and set up SSH key access. No public networking is required for
-   this phase.
+**2026-12-26 cutover:** The owner cloned from GitHub over SSH, configured the
+Ubuntu copy for polling, and migrated a logical Postgres dump plus an archive
+of `chroma_data/` and `chat_id.txt` over SCP. Both were restored before the
+first start, with the Windows poller stopped. The first message retrieved five
+Chroma matches but failed at the reviewer with Groq `401 Invalid API Key`.
+Replacing the key and recreating the bot container fixed it. Normal replies
+and reboot recovery were confirmed.
+
+See [MIGRATION_LOCAL](MIGRATION_LOCAL.md) for all commands and
+[Project Guide §9](PROJECT_GUIDE.md#9-how-docker-is-used-to-deploy) for background.
+Recurring off-host backups and proactive delivery during the Lenovo's waking
+window are follow-up operational checks.
 
 ### Phase 4 — Public HTTPS + Telegram webhooks on the home server
 
@@ -437,8 +433,9 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
       empty after rebuild, so asking about the old sentence alone is insufficient
       to verify this new reference path.
 - [ ] Occasional bold/italic Markdown markers remain despite the prompt instruction.
-- [ ] Restore both data stores on Ubuntu and verify the phone-to-bot loop and
+- [x] Restore both data stores on Ubuntu and verify the phone-to-bot loop and
       automatic startup after reboot.
+- [ ] Confirm proactive delivery on the Lenovo during waking hours.
 - [ ] Verify public HTTPS and webhook delivery once that phase is implemented.
 - [ ] If anything misbehaves, check `bot.log` tail and reply quality.
 
@@ -460,10 +457,9 @@ source .venv/bin/activate
 python -m app.bot
 ```
 
-For current deployment work, resume at Phase 3: prepare the clone and migrate
-configuration and data before starting the bot on Ubuntu. Run only one poller
-for the token. Use §9 for verification, then proceed to Phase 4 (public HTTPS
-and webhooks).
+The Lenovo is the active deployment. Keep only one poller per bot token.
+For another home-host move, use [MIGRATION_LOCAL](MIGRATION_LOCAL.md). The next
+deployment phase is public HTTPS and webhooks; see §9 for open checks.
 
 **Defaults already chosen** (unless the owner changes them): psycopg v3 sync +
 `asyncio.to_thread`; no ORM; no Alembic yet; do the `DATA_DIR` refactor now;

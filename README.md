@@ -17,7 +17,7 @@ Built as an entry for the Gemma4 hackathon and as a hands-on project for learnin
 - Everything above works locally (Windows/any Python 3.10+ machine).
 - **Progress tracking is live** — analytics capture runs against a local Postgres container.
 - **Dockerization is complete** — bot + Postgres, persistent memory, conversations and proactive delivery were verified locally.
-- **Home deployment is in progress** — Ubuntu, SSH and Docker are ready on the Lenovo. Moving the app and data comes next, followed by public HTTPS and Telegram webhooks.
+- **Home deployment is complete in polling mode** — the Lenovo runs the bot with its migrated data and comes back after reboot. Public HTTPS and Telegram webhooks are planned next.
 
 ## Getting started (run it yourself)
 
@@ -67,7 +67,7 @@ on `/start`, `/bye`, or restart; the saved exchanges remain.
 - [x] **Local polish** — scheduler firing verified in polling mode, bug fixes, pinned dependencies
 - [x] **Progress tracking** — Postgres capture of sessions, exchanges, corrections, tokens and nudges
 - [x] **Dockerize** — container + Compose setup with persistent storage
-- [ ] **Deploy to the home server** — migrate configuration and data, verify polling and reboot recovery
+- [x] **Deploy to the home server** — configuration and data migrated; polling and reboot recovery verified
 - [ ] **Enable Telegram webhooks** — public HTTPS on the home server via Caddy or an outbound tunnel
 - [ ] **Optional: VPS hosting** — the same Compose stack can move to a rented server later
 - [ ] **Future ideas** — practice streaks, a `/stop` quiet mode, and a small stats site
@@ -77,3 +77,5 @@ on `/start`, `/bye`, or restart; the saved exchanges remain.
 Everything a developer/agent needs (architecture, conventions, gotchas, roadmap) is in [`AGENTS.md`](AGENTS.md).
 
 For a plain-language explainer of how the pieces fit together and the concepts behind them (Docker, Postgres, RAG, vector databases, LLMs, async, and more), see the project wiki: [`docs/PROJECT_GUIDE.md`](docs/PROJECT_GUIDE.md).
+
+To move an existing installation to another home server, follow [`docs/MIGRATION_LOCAL.md`](docs/MIGRATION_LOCAL.md).
