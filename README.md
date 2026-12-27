@@ -52,8 +52,8 @@ docker compose up -d --build
 
 Every message/reply pair is saved immediately after reply generation; it does not
 wait for the conversation to end. Chroma provides semantic recall for replies;
-proactive messages use the newest 10 saved exchanges, keeping personal context
-only from the past 48 hours. A successfully sent question enters chat history so
+proactive messages use up to three recent sessions for the current chat from
+Postgres, with a 48-hour cutoff. A successfully sent question enters chat history so
 the bot can understand your answer. This short-term sent-question history resets
 on `/start`, `/bye`, or restart; Postgres still supplies recent sent questions
 and reply status.

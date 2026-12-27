@@ -164,19 +164,24 @@ def build_converser_prompt(
 
 
 def build_topic_prompt(
-    history: list[str],
+    recent_topics: list[str],
     *,
-    recent_exchanges: list[dict],
+    recent_sessions: list[dict],
     recent_questions: list[dict],
     current_time: str,
 ) -> str:
     prompt = f"{TOPIC_GENERATOR}\n\nAktuelle Zeit: {current_time}"
-    if history:
-        prompt += "\n\nLetzte Themen:\n" + "\n".join(history[-5:])
-    if recent_exchanges:
+    if recent_topics:
+        prompt += "\n\nLetzte Themen (neueste zuerst):\n"
+        prompt += json.dumps(recent_topics, ensure_ascii=False)
+    if recent_sessions:
         prompt += f"\n\n{FOLLOW_UP_GUIDANCE}"
-        prompt += "\n\nGespeicherte Gespräche der letzten 48 Stunden (neueste zuerst):\n"
-        prompt += json.dumps(recent_exchanges, ensure_ascii=False)
+        prompt += (
+            "\n\nGespeicherte Gespräche der letzten 48 Stunden (neueste Sitzungen zuerst, "
+            "Nachrichten innerhalb einer Sitzung in zeitlicher Reihenfolge). "
+            "Wenn truncated true ist, ist die Sitzung nur ein Ausschnitt:\n"
+        )
+        prompt += json.dumps(recent_sessions, ensure_ascii=False)
     else:
         prompt += (
             "\n\nKeine aktuellen persönlichen Gesprächsdaten vorhanden. Stelle eine "

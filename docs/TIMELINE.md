@@ -41,10 +41,9 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
   delivery, live error capture, and bot-data persistence across recreation were verified.
   Follow-up explanation grounding is rebuilt and running; a live model check
   passed, with fresh phone verification pending. Occasional Markdown remains.
-- **Contextual proactive messages are implemented and verified:** recent Chroma text/timestamps
-  now inform openers; retrieval ranking and live illness/recovery/stale/repetition
-  samples verified. First production send accepted by Telegram and saved as
-  proactive row #4; all four Chroma exchanges survived recreation.
+- **Contextual proactive messages:** openers now use bounded Postgres sessions
+  for the registered chat. Local SQL and prompt checks passed; the updated
+  topic picker still needs a live Lenovo check.
 - **Phase 3 is complete:** the Lenovo runs the migrated bot in polling mode.
   The owner confirmed normal replies and reboot recovery. The
   [local migration runbook](MIGRATION_LOCAL.md) records setup through cutover.
@@ -264,7 +263,7 @@ synthetic data, a real Groq round-trip, and DB-down tests.
   the illness exchange #1 for three health queries (distances 0.3149, 0.3374,
   0.5164). Storage/retrieval worked; the old proactive generator used topic labels
   only and never received the illness text.
-- `generate_topic(chat_id)` now includes text/timestamps from the newest 10
+- The original `generate_topic(chat_id)` included text/timestamps from the newest 10
   exchanges only within 48h, current local time, and up to five sent proactive
   questions within 48h. Message text capped at 1500 characters per user/bot turn.
   Rejects invalid, naive, and future timestamps. Prompt prefers unresolved
@@ -321,6 +320,15 @@ sent-question history, and recent reply status can inform the next prompt.
 Confirmed locally with controlled-time scheduler checks and a disposable
 Postgres upgrade from the older session schema. Live Lenovo verification is
 pending; see [MIGRATION_LOCAL](MIGRATION_LOCAL.md#updating-an-existing-polling-deployment).
+
+**Proactive topic context:** Moved chronological recall from Chroma to
+chat-scoped Postgres sessions. Uses a 48-hour window, up to three sessions
+and 24 exchanges, and a 6,000-character transcript budget with excerpt
+markers. Latest distinct topic labels replace the old slice that could pick
+older labels. Verified with disposable Postgres and a mocked LLM call,
+including newer recovery context, historical rows without sessions, and a
+neutral fallback. No schema or timing changes. Cached summaries are deferred
+until real sessions show whether the transcript cap drops useful context.
 
 ### Phase 4 — Public HTTPS + Telegram webhooks on the home server
 

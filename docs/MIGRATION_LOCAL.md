@@ -139,6 +139,9 @@ The two files are:
 | `language-buddy.dump` | Logical Postgres backup: sessions, exchanges, errors, LLM calls, and proactive-message records |
 | `bot-data.tar.gz` | `chroma_data/` (including its index files) and `chat_id.txt` (proactive destination) |
 
+Postgres history is used for proactive topic context; Chroma memory is used
+for ordinary reply recall. Restoring one does not substitute for the other.
+
 You don't need to copy `fastembed_cache/`; the model downloads on first use
 on the new server. Omit `bot.log`: it can contain the Telegram token. The
 backups contain private conversation data, so keep them in a private directory.

@@ -224,8 +224,8 @@ never sees a stack trace.
    session immediately, preserves memory, and starts the random wait without
    the idle period. `/next` shows the time without moving it.
 3. Before sending, the job checks waking hours and that it is still the active
-   job, including after LLM generation. The topic generator uses recent Chroma
-   exchanges and up to five sent questions, with reply status when available.
+   job, including after LLM generation. The topic generator uses recent Postgres
+   sessions and up to five sent questions, with reply status when available.
 4. A successful send enters the active history and `proactive_messages` but
    creates no standalone Chroma exchange or practice session. It starts another
    idle period, even if the user never answers. On send or generation failure,
@@ -469,24 +469,31 @@ same content is stored twice on purpose (a deliberate double-write).
 **When is memory saved?** Every successful reply generation creates one
 message/reply entry, before Telegram sends that reply. Chroma is written first,
 then Postgres analytics. This does not wait for `/bye`, an idle timeout, or the end
-of a session. Sessions only group exchanges for analytics. `/start` and `/bye`
+of a session. Sessions group exchanges for analytics and proactive context. `/start` and `/bye`
 reset in-process history, not persistent exchanges. A Telegram delivery failure
 can therefore leave a generated reply saved in the databases.
 
 **Semantic reply recall versus proactive continuity:** replies search by the
-meaning of your newest message. A proactive opener has no new user query, so it
-uses chronological context instead: the newest 10 saved exchanges, filtered to
-the last 48 hours. Invalid, timezone-naive, and future timestamps are excluded.
-Each user/bot text is capped at 1500 characters to bound the prompt. Timestamps
-are converted to `TIMEZONE`, and the current time is supplied too. Older topic
-labels may still help choose a different topic; they do not prove a personal
-event happened recently. The ordinary reply search has no new 48-hour cutoff.
+meaning of your newest message. A proactive opener has no new user query, so
+it reads the current chat's Postgres exchanges from the past 48 hours (excluding
+future rows). An exchange is one user message and one bot reply. The query
+selects up to three sessions and 24 exchanges total; turns without a session ID
+are standalone. The newest sessions appear first, with turns in chronological
+order inside each one.
+
+The topic picker spends a combined 6,000-character transcript budget on the
+newest turns. It marks excerpts when the age cutoff, exchange limit, or text
+budget leaves part of a session out. It also gets the five newest distinct
+non-generic topic labels from the same chat and window. Timestamps are shown
+in `TIMEZONE`. Ordinary Chroma reply search is unchanged and has no 48-hour
+cutoff.
 
 The model should use facts from user messages, not invent facts from prior bot
 answers, prefer newer updates, and avoid re-asking about a situation already
 resolved. A recent illness can prompt "Wie geht es dir jetzt?"; a newer statement
-that you recovered should lead elsewhere. With no recent personal context, a
-separate fresh-topic path omits illness/follow-up examples. This matters: an
+that you recovered should lead elsewhere. Without eligible exchanges, or if
+Postgres is disabled or the query fails, the picker uses a neutral fresh-topic
+prompt rather than reading personal context from Chroma. This matters: an
 initial live test produced a health check even with no recent illness data,
 simply because the instructions contained a health-check example.
 
@@ -501,7 +508,8 @@ isolation for persistent vector memory.
 **How to check RAG:** distinguish storage, retrieval, and generation. A plausible
 reply might come from in-memory history, not vector recall. Reply logs now show
 retrieved entry IDs and cosine distances (lower is closer, not a probability).
-Proactive logs show the counts of eligible exchanges and sent questions.
+Proactive logs show how many session excerpts, exchanges, and sent questions
+went into the prompt.
 
 For a direct retrieval inspection, open Python inside the running bot container:
 
@@ -1067,6 +1075,7 @@ questions must be appended here (and their answers folded into the doc).
 | 20 | Can webhooks work at home, and how would a domain work for the bot and portfolio? | §5.13 and §9.6: a public HTTPS hostname can reach the home server directly or through an outbound tunnel. |
 | 21 | Why didn't restarting the server send a proactive message? Can I see the next scheduled time? | §5.14: the new scheduler restores or creates a future plan instead of sending at startup. Use `/next` or the logs. |
 | 22 | What is a session gap, and how do I end a conversation? | §5.15: the gap groups practice for analytics and defines the quiet period. `/end` closes it now without clearing memory. |
+| 23 | Why not use Postgres or whole sessions for proactive context? | §5.10: Postgres now provides chat-scoped session excerpts. Cached session summaries are a possible follow-up if truncation misses useful context. |
 
 If anything here is still unclear, that means the doc needs expanding — note it
 and update the relevant section.

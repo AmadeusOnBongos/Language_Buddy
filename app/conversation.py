@@ -46,6 +46,46 @@ def _parse_review_json(text: str) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _build_proactive_sessions(exchanges: list[dict], zone: ZoneInfo) -> list[dict]:
+    # Rows arrive newest first. Spend the text budget on the newest turns,
+    # then put the retained turns back in reading order within each session.
+    remaining = 6000
+    sessions = {}
+    turn_counts = {}
+    for exchange in exchanges:
+        if remaining <= 0:
+            break
+        group_id = exchange["group_id"]
+        session = sessions.setdefault(
+            group_id, {"truncated": exchange["has_older_turns"], "exchanges": []}
+        )
+        turn_counts[group_id] = exchange["turn_count"]
+        user_text = exchange["user_message"]
+        bot_text = exchange["bot_reply"]
+        if len(user_text) + len(bot_text) > remaining:
+            # Keep some of both messages if possible, with spare room going to
+            # whichever message is longer.
+            user_limit = max((remaining + 1) // 2, remaining - len(bot_text))
+            user_text = user_text[:user_limit]
+            bot_text = bot_text[: remaining - len(user_text)]
+            session["truncated"] = True
+        remaining -= len(user_text) + len(bot_text)
+        session["exchanges"].append(
+            {
+                "timestamp": exchange["created_at"].astimezone(zone).isoformat(),
+                "user_message": user_text,
+                "bot_response": bot_text,
+            }
+        )
+
+    for group_id, session in sessions.items():
+        turns = session["exchanges"]
+        if len(turns) < turn_counts[group_id]:
+            session["truncated"] = True
+        turns.reverse()
+    return list(sessions.values())
+
+
 class ConversationManager:
     def __init__(
         self,
@@ -199,41 +239,29 @@ class ConversationManager:
         return bot_reply
 
     async def generate_topic(self, chat_id: int) -> str:
-        recent = self.memory.get_recent_exchanges(limit=10)
-        recent_topics = [
-            e["metadata"].get("topic", "")
-            for e in recent
-            if e.get("metadata")
-        ]
-        recent_topics = [t for t in recent_topics if t]
-
-        now = datetime.now(ZoneInfo(settings.timezone))
-        recent_context = []
-        for exchange in recent:
-            metadata = exchange["metadata"]
-            try:
-                timestamp = datetime.fromisoformat(metadata.get("timestamp", ""))
-            except (TypeError, ValueError):
-                continue
-            if timestamp.tzinfo is None or not (
-                timedelta(0) <= now - timestamp <= timedelta(hours=48)
-            ):
-                continue
-            recent_context.append({
-                "timestamp": timestamp.astimezone(now.tzinfo).isoformat(),
-                "user_message": metadata.get("user_message", "")[:1500],
-                "bot_response": metadata.get("bot_response", "")[:1500],
-            })
-
-        utc_now = now.astimezone(timezone.utc)
+        zone = ZoneInfo(settings.timezone)
+        utc_now = datetime.now(timezone.utc)
+        now = utc_now.astimezone(zone)
         cutoff = utc_now - timedelta(hours=48)
+        recent_sessions = []
+        recent_topics = []
         questions = {
             sent_at: (text, False)
             for sent_at, text in self._proactive_questions.get(chat_id, [])
         }
         if self.analytics:
             try:
-                stored_questions = await self.analytics.recent_proactive_questions(chat_id, cutoff)
+                exchanges, recent_topics = await self.analytics.recent_proactive_context(
+                    chat_id, cutoff, utc_now
+                )
+                recent_sessions = _build_proactive_sessions(exchanges, zone)
+            except Exception as exc:
+                logger.warning("Could not load proactive conversation context: %s", exc)
+
+            try:
+                stored_questions = await self.analytics.recent_proactive_questions(
+                    chat_id, cutoff, utc_now
+                )
                 for sent_at, text, answered in stored_questions:
                     questions[sent_at] = (text, answered)
             except Exception as exc:
@@ -253,13 +281,14 @@ class ConversationManager:
                 }
             )
         logger.info(
-            "Proactive context: %d exchanges and %d sent questions within 48h",
-            len(recent_context),
+            "Proactive context: %d sessions (%d exchanges) and %d sent questions within 48h",
+            len(recent_sessions),
+            sum(len(session["exchanges"]) for session in recent_sessions),
             len(recent_questions),
         )
         topic_prompt = build_topic_prompt(
             recent_topics,
-            recent_exchanges=recent_context,
+            recent_sessions=recent_sessions,
             recent_questions=recent_questions,
             current_time=now.isoformat(),
         )
