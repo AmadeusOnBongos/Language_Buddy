@@ -55,7 +55,13 @@ wait for the conversation to end. Chroma provides semantic recall for replies;
 proactive messages use the newest 10 saved exchanges, keeping personal context
 only from the past 48 hours. A successfully sent question enters chat history so
 the bot can understand your answer. This short-term sent-question history resets
-on `/start`, `/bye`, or restart; the saved exchanges remain.
+on `/start`, `/bye`, or restart; Postgres still supplies recent sent questions
+and reply status.
+
+The bot plans its next check-in after 30 minutes of quiet plus a random wait
+that only counts during waking hours. Sending a new message replaces the plan;
+`/end` ends the conversation immediately and starts the random wait. `/next`
+shows the planned local time. Postgres keeps the pending time across restarts.
 
 ## How corrections work
 

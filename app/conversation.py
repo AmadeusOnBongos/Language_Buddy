@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from zoneinfo import ZoneInfo
 
@@ -58,9 +58,11 @@ class ConversationManager:
         self.analytics = analytics
         self._histories: dict[int, list[dict]] = {}
         self._latest_reviews: dict[int, dict] = {}
-        self._proactive_questions: dict[int, list[dict]] = {}
+        self._proactive_questions: dict[int, list[tuple[datetime, str]]] = {}
+        self._last_user_message: dict[int, datetime] = {}
 
     async def process_message(self, chat_id: int, user_message: str) -> str:
+        self._last_user_message[chat_id] = datetime.now(timezone.utc)
         if chat_id not in self._histories:
             self._histories[chat_id] = []
 
@@ -223,13 +225,33 @@ class ConversationManager:
                 "bot_response": metadata.get("bot_response", "")[:1500],
             })
 
-        recent_questions = [
-            question
-            for question in self._proactive_questions.get(chat_id, [])
-            if timedelta(0)
-            <= now - datetime.fromisoformat(question["timestamp"])
-            <= timedelta(hours=48)
-        ]
+        utc_now = now.astimezone(timezone.utc)
+        cutoff = utc_now - timedelta(hours=48)
+        questions = {
+            sent_at: (text, False)
+            for sent_at, text in self._proactive_questions.get(chat_id, [])
+        }
+        if self.analytics:
+            try:
+                stored_questions = await self.analytics.recent_proactive_questions(chat_id, cutoff)
+                for sent_at, text, answered in stored_questions:
+                    questions[sent_at] = (text, answered)
+            except Exception as exc:
+                logger.warning("Could not load proactive reply history: %s", exc)
+
+        last_user_message = self._last_user_message.get(chat_id)
+        recent_questions = []
+        for sent_at in sorted(t for t in questions if cutoff <= t <= utc_now)[-5:]:
+            text, answered = questions[sent_at]
+            recent_questions.append(
+                {
+                    "timestamp": sent_at.astimezone(now.tzinfo).isoformat(),
+                    "text": text,
+                    "user_message_followed": answered or (
+                        last_user_message is not None and last_user_message >= sent_at
+                    ),
+                }
+            )
         logger.info(
             "Proactive context: %d exchanges and %d sent questions within 48h",
             len(recent_context),
@@ -259,18 +281,16 @@ class ConversationManager:
                 logger.warning(f"Analytics topic capture failed: {e}")
         return response.content
 
-    def remember_proactive_message(self, chat_id: int, message: str) -> None:
+    def remember_proactive_message(self, chat_id: int, message: str, sent_at: datetime) -> None:
         history = self._histories.setdefault(chat_id, [])
         history.append({"role": "assistant", "content": message})
         self._histories[chat_id] = history[-20:]
         questions = self._proactive_questions.setdefault(chat_id, [])
-        questions.append({
-            "timestamp": datetime.now(ZoneInfo(settings.timezone)).isoformat(),
-            "text": message,
-        })
+        questions.append((sent_at, message))
         self._proactive_questions[chat_id] = questions[-5:]
 
     def clear_history(self, chat_id: int) -> None:
         self._histories.pop(chat_id, None)
         self._latest_reviews.pop(chat_id, None)
         self._proactive_questions.pop(chat_id, None)
+        self._last_user_message.pop(chat_id, None)

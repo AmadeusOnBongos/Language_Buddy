@@ -5,6 +5,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     last_activity_at TIMESTAMPTZ NOT NULL
 );
 
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS ended_at TIMESTAMPTZ;
+
 CREATE INDEX IF NOT EXISTS idx_sessions_chat_last_activity
     ON sessions (chat_id, last_activity_at DESC);
 
@@ -66,3 +68,8 @@ CREATE INDEX IF NOT EXISTS idx_proactive_chat_sent
 
 CREATE INDEX IF NOT EXISTS idx_proactive_unreplied
     ON proactive_messages (chat_id) WHERE replied_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS proactive_schedule (
+    chat_id BIGINT PRIMARY KEY,
+    next_run_at TIMESTAMPTZ NOT NULL
+);

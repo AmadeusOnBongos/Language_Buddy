@@ -115,7 +115,7 @@ Language_Buddy/
 
 | File | What it does |
 | --- | --- |
-| `app/bot.py` | Builds the LLM client, `AnalyticsStore`, `MemoryStore`, `ConversationManager`; registers `/start`, `/bye`, and free-text handlers; starts polling or webhook; sets up the scheduler. |
+| `app/bot.py` | Builds the LLM client and stores, registers `/start`, `/bye`, `/end`, `/next`, and text handlers, and runs polling or webhooks. |
 | `app/config.py` | Defines `Settings` (pydantic-settings) with types/defaults and reads `.env`. Exposes a single `settings` object used across the app. |
 | `app/paths.py` | Turns `settings.data_dir` into a `Path`, creates it if missing, and returns file locations via `data_path(name)`. |
 | `app/conversation.py` | `ConversationManager.process_message()` orchestrates one exchange; `generate_topic(chat_id)` makes contextual proactive messages; `remember_proactive_message()` retains sent questions; `clear_history()` resets a chat's in-memory state. |
@@ -123,8 +123,8 @@ Language_Buddy/
 | `app/llm_client.py` | `LLMClient` abstract base; `GroqClient` (uses the OpenAI `responses` API) and `OpenAIClient` (uses `chat.completions`); `get_llm_client()` factory. Normalizes token usage into `LLMUsage`. |
 | `app/memory_store.py` | `MemoryStore`: FastEmbed embeddings + persistent ChromaDB collection. `add_exchange`, `search_similar`, `get_recent_exchanges`, `count`. |
 | `app/db.py` | `AnalyticsStore`: psycopg v3 + `ConnectionPool`. Manages sessions (gap heuristic), exchanges + errors + LLM calls in one transaction, proactive rows, and nudge→reply linking. |
-| `app/schema.sql` | `CREATE TABLE/INDEX IF NOT EXISTS` for `sessions`, `exchanges`, `errors`, `llm_calls`, `proactive_messages`. |
-| `app/scheduler.py` | `is_waking_hours`, `load_chat_id`/`save_chat_id`, `send_proactive_message`, `schedule_next`, `setup_scheduler`. |
+| `app/schema.sql` | Idempotent setup for exchanges, sessions, error/LLM analytics, sent check-ins, and the pending schedule. |
+| `app/scheduler.py` | `ProactiveScheduler` replaces, persists, and runs one pending job for the registered chat. |
 | `docker-compose.yml` | Defines `db` (Postgres 16) and `bot` (built from `Dockerfile`); see §5.4 and §9. |
 | `Dockerfile` | Recipe for the bot image (base image, deps, entrypoint); see §9. |
 | `.dockerignore` | Files excluded from the image build context (secrets, `.venv`, docs, data). |
@@ -173,8 +173,8 @@ Language_Buddy/
    unreachable **at startup**, this fails fast.
 4. Construct `MemoryStore` (loads the embedding model, opens Chroma).
 5. Construct `ConversationManager(llm, memory, analytics)`.
-6. Build the Telegram `Application`, register `/start`, `/bye`, and text handlers.
-7. `setup_scheduler(app)` schedules the first proactive check.
+6. Build the Telegram `Application` and register command and text handlers.
+7. The application's `post_init` hook restores or creates the pending check-in.
 8. Run polling (default) or webhook.
 
 ### 4.3 One exchange, step by step (`app/conversation.py:process_message`)
@@ -216,23 +216,20 @@ never sees a stack trace.
 
 ### 4.4 Proactive message loop (`app/scheduler.py`)
 
-- At startup, `setup_scheduler` schedules `send_proactive_message` **once, in 5s**.
-- `send_proactive_message`:
-  1. Load `chat_id` from `chat_id.txt` (single-chat by design). If missing, skip.
-  2. If outside waking hours, reschedule in 30 minutes and return.
-   3. `conversation_manager.generate_topic(chat_id)` reads the newest 10 Chroma
-      exchanges. It supplies user/bot text only for the past 48 hours, with
-      timestamps, the current local time, recent topic labels, and up to five
-      recently sent proactive questions. Prefer a relevant unresolved personal
-      follow-up; otherwise choose a fresh topic.
-   4. Send it to Telegram. Only after a successful send,
-      `remember_proactive_message()` appends it as an assistant message to the
-      chat's last-20 history and tracks its timestamp for repetition avoidance.
-      A failed send is not remembered as delivered.
-   5. Record it in `proactive_messages` (if analytics on). Standalone proactive
-      questions are not added as artificial user/reply pairs in Chroma.
-  6. Reschedule itself for a **random 60–240 minutes** later.
-- The loop is continuous: each run schedules the next.
+1. `/start` registers one destination in `chat_id.txt`. Startup restores a
+   future check-in for that chat from Postgres, or plans a fresh wait when no
+   valid future time exists. Without a registered chat there is no job.
+2. User text cancels the pending check-in before the reviewer runs. After the
+   bot successfully replies, it plans the next one. `/end` closes the practice
+   session immediately, preserves memory, and starts the random wait without
+   the idle period. `/next` shows the time without moving it.
+3. Before sending, the job checks waking hours and that it is still the active
+   job, including after LLM generation. The topic generator uses recent Chroma
+   exchanges and up to five sent questions, with reply status when available.
+4. A successful send enters the active history and `proactive_messages` but
+   creates no standalone Chroma exchange or practice session. It starts another
+   idle period, even if the user never answers. On send or generation failure,
+   the bot logs the error and picks another normal random delay.
 
 ---
 
@@ -493,10 +490,11 @@ separate fresh-topic path omits illness/follow-up examples. This matters: an
 initial live test produced a health check even with no recent illness data,
 simply because the instructions contained a health-check example.
 
-Sent-question repetition tracking is per chat, keeps at most five questions,
-and only supplies questions from the past 48 hours. It is cleared by `/start`,
-`/bye`, and restart, alongside in-memory history. It is not reloaded from
-Postgres. The current Chroma collection remains single-owner/shared: its
+The topic prompt gets up to five questions from the past 48 hours. It merges
+Postgres delivery history with recent in-memory sends, so it can still see
+questions after a restart. The latest one may be acknowledged briefly if
+no user message followed; the bot should not assume it was read or repeat
+the same question. The current Chroma collection remains single-owner/shared: its
 exchange metadata has no chat ID. Per-chat prompt history is not multi-user
 isolation for persistent vector memory.
 
@@ -624,27 +622,36 @@ Set by `BOT_MODE`:
 
 ### 5.14 Scheduler, job queue, timezone
 
-`python-telegram-bot[job-queue]` provides `Application.job_queue` for timed jobs.
-`schedule_next` uses `run_once(..., delay_seconds, name="proactive_message")` and
-each run schedules the next. Delays: first check 5s after startup; normally a random
-`SCHEDULE_MIN_INTERVAL_MINUTES`–`SCHEDULE_MAX_INTERVAL_MINUTES` (60–240);
-outside waking hours, 30 minutes.
+`python-telegram-bot[job-queue]` wraps APScheduler. `run_once` registers a Python
+callback for a specific timestamp inside the bot process. Registering it makes
+no Telegram or LLM call. There is only one pending job: every replacement
+removes the old timer, and an already-running callback checks its identity
+again before sending.
 
-The startup check still needs a saved chat ID and must be within waking hours
-to send. A 30-minute retry is logged, but the randomly chosen next run is not
-currently exposed in a command or log line.
+The plan is **last successful send + `SESSION_GAP_MINUTES` + a random
+waking-hours delay**. The first wait is elapsed time; only the random delay
+pauses overnight. For a `09:00`–`22:00` window, if the quiet period ends at
+`21:30` and the bot draws 90 minutes, its check-in is due at `10:00` the next
+day: 30 minutes tonight, 60 tomorrow. It schedules directly at that time
+instead of checking every 30 minutes. `ZoneInfo` defines the local window
+(`Europe/Berlin` by default), with UTC instants for scheduling and persistence.
 
-`is_waking_hours()` uses `ZoneInfo(settings.timezone)` (default
-`Europe/Berlin`) so the window (default 9–22) matches the owner's wall clock
-regardless of server timezone. On Windows, `tzdata` is required for `zoneinfo`.
+APScheduler's timer is in memory. `proactive_schedule.next_run_at` saves the
+pending plan in Postgres, so startup can recreate the timer. Missed times are
+not sent as catch-up messages. `/next` and the `Next proactive check-in` log
+show local time. If analytics is disabled or the schedule write fails, the
+current process can still schedule, but the pending time may not survive restart.
 
 ### 5.15 Sessions heuristic & nudge linking
 
-**Sessions**: Telegram gives no "session start/end" events. So the project infers
-them: if the gap since the last activity exceeds `SESSION_GAP_MINUTES` (default
-15), a new `sessions` row starts; otherwise `last_activity_at` is refreshed.
-This enables "session count/length" and activity/streak analytics — an inference,
-not literal wall-clock tracking.
+**Sessions**: Telegram gives no "session start/end" events. Postgres groups
+practice by chat using `SESSION_GAP_MINUTES` (default 30). On the next ordinary
+message, a gap at least that long closes the previous session at its idle
+boundary and starts a new row. `/end` records the close explicitly and the
+next ordinary message gets a new session even if it arrives immediately.
+A proactive question alone doesn't count as user practice. Session boundaries
+are useful for grouping exchanges on a dashboard; they are not time spent
+actively studying and do not clear chat memory.
 
 **Nudge linking**: when the bot sends a proactive message, it inserts a
 `proactive_messages` row. When you next reply, `mark_proactive_replied` credits a
@@ -689,17 +696,18 @@ self-host on any VPS/Docker host. The LLM provider is chosen via `LLM_PROVIDER`
 
 ## 6. The database (tables & data model)
 
-Applied at `AnalyticsStore` startup from `app/schema.sql`. All `CREATE … IF NOT
-EXISTS` (idempotent: safe to re-run; but it **does not alter** existing tables —
-schema changes need a migration or dropping the dev volume).
+Applied at `AnalyticsStore` startup from `app/schema.sql`. Table/index creation
+and the additive `sessions.ended_at` change are safe to re-run against an
+existing database.
 
 | Table | One row per… | Key columns | Purpose |
 | --- | --- | --- | --- |
-| `sessions` | conversation session (gap heuristic) | `chat_id`, `started_at`, `last_activity_at` | Session count/length, streaks |
+| `sessions` | practice session | `chat_id`, `started_at`, `last_activity_at`, `ended_at` | Group exchanges by session |
 | `exchanges` | user message + bot reply pair | `session_id`, `user_message`, `bot_reply`, `topic`, `has_errors`, `latency_ms`, `created_at` | Core conversation log |
 | `errors` | individual mistake in an exchange | `exchange_id`, `category`, `severity`, `original`, `corrected`, German/English explanations | Mistake tracking by type/severity |
 | `llm_calls` | one LLM API call | `exchange_id`, `role` (reviewer/converser/topic), `model`, `input_tokens`, `output_tokens`, `latency_ms` | Cost/performance analytics |
 | `proactive_messages` | one scheduled nudge | `topic_text`, `sent_at`, `replied_at`, `reply_exchange_id` | Nudge effectiveness (sent vs replied) |
+| `proactive_schedule` | one pending check-in per registered chat | `chat_id`, `next_run_at` | Restore the timer and expose the next run to a future dashboard |
 
 Notes:
 - IDs use `BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`.
@@ -729,7 +737,7 @@ Loaded by `app/config.py` from `.env` (copy `.env.example`). Highlights:
 | `TIMEZONE` | Waking-hours timezone | `Europe/Berlin` |
 | `DATA_DIR` | Root for mutable files | `.` |
 | `DATABASE_URL` | Postgres DSN; unset = analytics off | unset |
-| `SESSION_GAP_MINUTES` | New-session gap threshold | `15` |
+| `SESSION_GAP_MINUTES` | Practice-session gap and proactive quiet period | `30` |
 | `SCHEDULE_START_HOUR` / `END_HOUR` | Waking hours | `9` / `22` |
 | `SCHEDULE_MIN/MAX_INTERVAL_MINUTES` | Proactive interval | `60` / `240` |
 | `BOT_MODE` | `polling` / `webhook` | `polling` |
@@ -979,9 +987,9 @@ the owner later wants to move hosting away from home.
 - **Embedding model is English-focused** (`bge-small-en`) while content is mostly
   German — a known quality limitation.
 - **Single chat only**: `chat_id.txt` holds one target chat (personal scale).
-- **No migrations yet**: `schema.sql` only creates missing objects; it won't
-  alter existing tables. Adding columns requires manual SQL/Alembic or dropping
-  the dev volume.
+- **No migration framework yet**: startup uses idempotent SQL. The scheduler
+  upgrade adds `sessions.ended_at` and `proactive_schedule` without recreating
+  the data volume.
 - **`get(limit=…)` has no ordering guarantee** in Chroma — always sort client-side
   for "recent."
 - **Groq retires models**: `llama-3.1-8b-instant` is gone; default is
@@ -1057,7 +1065,8 @@ questions must be appended here (and their answers folded into the doc).
 | 18 | How do I start and stop the server, and what does Telegram `/start` do? | §9.5: Compose controls the process; `/start` sets the proactive destination and resets short-term chat state. |
 | 19 | Can I use a spare PC instead of a VPS, and how do I set it up? | §9.1–§9.5: hardware, Ubuntu, SSH, Docker, and app migration. |
 | 20 | Can webhooks work at home, and how would a domain work for the bot and portfolio? | §5.13 and §9.6: a public HTTPS hostname can reach the home server directly or through an outbound tunnel. |
-| 21 | Why didn't restarting the server send a proactive message? Can I see the next scheduled time? | §5.14: a startup check still obeys waking hours. The logs show 30-minute retries, but the randomly chosen next run is not currently exposed. |
+| 21 | Why didn't restarting the server send a proactive message? Can I see the next scheduled time? | §5.14: the new scheduler restores or creates a future plan instead of sending at startup. Use `/next` or the logs. |
+| 22 | What is a session gap, and how do I end a conversation? | §5.15: the gap groups practice for analytics and defines the quiet period. `/end` closes it now without clearing memory. |
 
 If anything here is still unclear, that means the doc needs expanding — note it
 and update the relevant section.

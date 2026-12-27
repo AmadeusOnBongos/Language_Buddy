@@ -16,7 +16,7 @@ def _utcnow() -> datetime:
 
 
 class AnalyticsStore:
-    def __init__(self, database_url: str, session_gap_minutes: int = 15):
+    def __init__(self, database_url: str, session_gap_minutes: int = 30):
         self._session_gap = timedelta(minutes=session_gap_minutes)
         self._pool = ConnectionPool(
             conninfo=database_url,
@@ -50,7 +50,7 @@ class AnalyticsStore:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT id, last_activity_at
+                    SELECT id, last_activity_at, ended_at
                     FROM sessions
                     WHERE chat_id = %s
                     ORDER BY last_activity_at DESC
@@ -59,7 +59,13 @@ class AnalyticsStore:
                     (chat_id,),
                 )
                 row = cur.fetchone()
-                if row is None or now - row[1] > self._session_gap:
+                if row and row[2] is None and now - row[1] >= self._session_gap:
+                    cur.execute(
+                        "UPDATE sessions SET ended_at = %s WHERE id = %s",
+                        (row[1] + self._session_gap, row[0]),
+                    )
+                    row = None
+                if row is None or row[2] is not None:
                     cur.execute(
                         """
                         INSERT INTO sessions (chat_id, started_at, last_activity_at)
@@ -79,6 +85,72 @@ class AnalyticsStore:
                         (now, row[0]),
                     )
                 return cur.fetchone()[0]
+
+    async def end_session(self, chat_id: int) -> None:
+        await asyncio.to_thread(self._end_session, chat_id, _utcnow())
+
+    def _end_session(self, chat_id: int, now: datetime) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                """
+                UPDATE sessions
+                SET ended_at = LEAST(%s, last_activity_at + %s)
+                WHERE ended_at IS NULL AND id = (
+                    SELECT id FROM sessions WHERE chat_id = %s
+                    ORDER BY last_activity_at DESC LIMIT 1
+                )
+                """,
+                (now, self._session_gap, chat_id),
+            )
+
+    async def get_next_proactive(self, chat_id: int) -> datetime | None:
+        return await asyncio.to_thread(self._get_next_proactive, chat_id)
+
+    def _get_next_proactive(self, chat_id: int) -> datetime | None:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT next_run_at FROM proactive_schedule WHERE chat_id = %s",
+                (chat_id,),
+            ).fetchone()
+            return row[0] if row else None
+
+    async def set_next_proactive(self, chat_id: int, when: datetime | None) -> None:
+        await asyncio.to_thread(self._set_next_proactive, chat_id, when)
+
+    def _set_next_proactive(self, chat_id: int, when: datetime | None) -> None:
+        with self._pool.connection() as conn:
+            if when is None:
+                conn.execute("DELETE FROM proactive_schedule WHERE chat_id = %s", (chat_id,))
+                return
+            conn.execute(
+                """
+                INSERT INTO proactive_schedule (chat_id, next_run_at) VALUES (%s, %s)
+                ON CONFLICT (chat_id) DO UPDATE SET next_run_at = EXCLUDED.next_run_at
+                """,
+                (chat_id, when),
+            )
+
+    async def recent_proactive_questions(
+        self, chat_id: int, since: datetime
+    ) -> list[tuple[datetime, str, bool]]:
+        return await asyncio.to_thread(self._recent_proactive_questions, chat_id, since)
+
+    def _recent_proactive_questions(
+        self, chat_id: int, since: datetime
+    ) -> list[tuple[datetime, str, bool]]:
+        with self._pool.connection() as conn:
+            return conn.execute(
+                """
+                SELECT p.sent_at, p.topic_text, p.replied_at IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM exchanges AS e
+                    WHERE e.chat_id = p.chat_id AND e.created_at > p.sent_at
+                )
+                FROM proactive_messages AS p
+                WHERE p.chat_id = %s AND p.sent_at >= %s
+                ORDER BY p.sent_at DESC LIMIT 5
+                """,
+                (chat_id, since),
+            ).fetchall()
 
     async def record_exchange(
         self,
@@ -143,6 +215,15 @@ class AnalyticsStore:
                     ),
                 )
                 exchange_id = cur.fetchone()[0]
+
+                if session_id is not None:
+                    cur.execute(
+                        """
+                        UPDATE sessions SET last_activity_at = GREATEST(last_activity_at, %s)
+                        WHERE id = %s AND ended_at IS NULL
+                        """,
+                        (now, session_id),
+                    )
 
                 if errors:
                     cur.executemany(

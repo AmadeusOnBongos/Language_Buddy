@@ -1,4 +1,5 @@
 import logging
+from zoneinfo import ZoneInfo
 
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters
@@ -9,7 +10,7 @@ from app.db import AnalyticsStore
 from app.llm_client import get_llm_client
 from app.memory_store import MemoryStore
 from app.paths import data_path
-from app.scheduler import save_chat_id, setup_scheduler
+from app.scheduler import ProactiveScheduler, load_chat_id, save_chat_id
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -24,8 +25,12 @@ logger = logging.getLogger(__name__)
 conversation_manager: ConversationManager | None = None
 
 
-async def start(update: Update, _context):
+async def start(update: Update, context):
     chat_id = update.effective_chat.id
+    scheduler: ProactiveScheduler = context.bot_data["scheduler"]
+    previous_chat_id = load_chat_id()
+    if previous_chat_id is not None:
+        await scheduler.cancel(previous_chat_id)
     save_chat_id(chat_id)
     if conversation_manager:
         conversation_manager.clear_history(chat_id)
@@ -36,6 +41,7 @@ async def start(update: Update, _context):
         "Ich werde dir auch ab und zu eine Nachricht schreiben, "
         "damit du üben kannst."
     )
+    await scheduler.plan(context.application, chat_id)
 
 
 async def bye(update: Update, _context):
@@ -47,12 +53,37 @@ async def bye(update: Update, _context):
     )
 
 
-async def handle_message(update: Update, _context):
+async def end(update: Update, context):
+    chat_id = update.effective_chat.id
+    scheduler: ProactiveScheduler = context.bot_data["scheduler"]
+    await scheduler.cancel(chat_id)
+    if scheduler.analytics:
+        try:
+            await scheduler.analytics.end_session(chat_id)
+        except Exception as exc:
+            logger.warning("Could not close analytics session: %s", exc)
+    await scheduler.plan(context.application, chat_id, already_idle=True)
+    await update.message.reply_text("Alles klar, bis später! 👋")
+
+
+async def next_proactive(update: Update, context):
+    scheduler: ProactiveScheduler = context.bot_data["scheduler"]
+    when = scheduler.next_time(update.effective_chat.id)
+    if when is None:
+        await update.message.reply_text("Es ist gerade keine Nachricht geplant.")
+    else:
+        local = when.astimezone(ZoneInfo(settings.timezone))
+        await update.message.reply_text(f"Nächste geplante Nachricht: {local:%d.%m.%Y um %H:%M %Z}")
+
+
+async def handle_message(update: Update, context):
     if not update.message or not update.message.text:
         return
 
     chat_id = update.effective_chat.id
     user_message = update.message.text
+    scheduler: ProactiveScheduler = context.bot_data["scheduler"]
+    await scheduler.cancel(chat_id)
 
     try:
         bot_reply = await conversation_manager.process_message(chat_id, user_message)
@@ -63,6 +94,7 @@ async def handle_message(update: Update, _context):
             "Entschuldigung, ich habe einen Fehler gemacht. "
             "Kannst du das nochmal sagen?"
         )
+    await scheduler.plan(context.application, chat_id)
 
 
 def main():
@@ -87,15 +119,16 @@ def main():
 
     conversation_manager = ConversationManager(llm, memory, analytics)
 
-    app = Application.builder().token(settings.telegram_token).build()
-    app.bot_data["conversation_manager"] = conversation_manager
-    app.bot_data["analytics"] = analytics
+    scheduler = ProactiveScheduler(conversation_manager, analytics)
+    app = Application.builder().token(settings.telegram_token).post_init(scheduler.restore).build()
+    app.bot_data["scheduler"] = scheduler
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("bye", bye))
+    app.add_handler(CommandHandler("end", end))
+    app.add_handler(CommandHandler("next", next_proactive))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
-    setup_scheduler(app)
     logger.info(f"Starting bot in {settings.bot_mode} mode...")
 
     try:

@@ -1,6 +1,6 @@
 # Language_Buddy — Project Timeline & Plan
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 Branch: `main` · Phase 2A in `9c66608` · Docker/reviewer fixes in `0c4138b` · contextual proactive updates in `a635de2`
 
 This file is the **self-contained project memory**. If you are returning after
@@ -48,6 +48,8 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
 - **Phase 3 is complete:** the Lenovo runs the migrated bot in polling mode.
   The owner confirmed normal replies and reboot recovery. The
   [local migration runbook](MIGRATION_LOCAL.md) records setup through cutover.
+- **Conversation-based scheduling is implemented and tested locally.** The
+  Lenovo still needs the scheduler update and a delivery check.
 - **Phase 4 is planned:** Telegram webhooks over public HTTPS on the home server.
   No domain or public endpoint has been set up; direct Caddy hosting versus an
   outbound tunnel is still open. VPS hosting is an optional future alternative.
@@ -188,7 +190,7 @@ split recency into SQL.
 
 | File | Role |
 | --- | --- |
-| `app/bot.py` | Entrypoint; handlers, builds manager/store, `setup_scheduler`, polling/webhook |
+| `app/bot.py` | Entrypoint; handlers, builds manager/store, restores scheduler in `post_init`, polling/webhook |
 | `app/conversation.py` | `process_message` (reviewer→converser→store), `generate_topic`, `clear_history` |
 | `app/scheduler.py` | `chat_id.txt` persistence, `send_proactive_message`, `is_waking_hours`, `schedule_next` |
 | `app/llm_client.py` | `LLMResponse` + `GroqClient`/`OpenAIClient` + `get_llm_client()` |
@@ -310,6 +312,16 @@ See [MIGRATION_LOCAL](MIGRATION_LOCAL.md) for all commands and
 Recurring off-host backups and proactive delivery during the Lenovo's waking
 window are follow-up operational checks.
 
+**2026-12-27 scheduler update:** Replaced the five-second startup attempt and
+30-minute off-hours checks with one conversation-based check-in. The shared
+idle/session gap defaults to 30 minutes. Random waits carry over into the next
+waking window; text replaces the plan, `/end` skips the idle period, and
+`/next` exposes the time. Postgres saves the pending time separately from
+sent-question history, and recent reply status can inform the next prompt.
+Confirmed locally with controlled-time scheduler checks and a disposable
+Postgres upgrade from the older session schema. Live Lenovo verification is
+pending; see [MIGRATION_LOCAL](MIGRATION_LOCAL.md#updating-an-existing-polling-deployment).
+
 ### Phase 4 — Public HTTPS + Telegram webhooks on the home server
 
 Choose a hostname and check ISP reachability, including CGNAT/DS-Lite, and router
@@ -361,7 +373,8 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
 - Reviewer output (`errors[]`) is now persisted with category/severity;
   per-call model/token/latency usage lives in `llm_calls`.
 - **"Time spent" is inferred, not measured**: Telegram gives no session events.
-  Use a gap heuristic (silence > `SESSION_GAP_MINUTES` starts a new session) and
+  Use a gap heuristic (silence ≥ `SESSION_GAP_MINUTES` or `/end` starts a new
+  session on the next ordinary message) and
   report session count/length, active days, streak — not literal wall-clock.
 - **Mistake categories** require a reviewer prompt change, not a DB feature.
 - **Nudge effectiveness**: log each proactive message and mark it replied when
@@ -397,8 +410,8 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
   or bake it in, else every rebuild re-downloads.
 - **onnxruntime needs `libgomp1`** on slim images; Chroma pulls heavy deps
   (image likely 1 GB+).
-- No Alembic yet — `schema.sql` only creates missing tables/indexes. Adding
-  columns to existing tables needs manual SQL (or drop the dev volume).
+- No Alembic yet. The scheduler upgrade uses additive, idempotent startup
+  SQL for `sessions.ended_at` and `proactive_schedule`.
 - Reviewer output may omit `category` (older prompt/model) — code defaults to
   `other` and tolerates malformed error entries.
 - Token usage is normalized: Groq Responses (`input/output_tokens`) vs OpenAI
@@ -435,7 +448,8 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
 - [ ] Occasional bold/italic Markdown markers remain despite the prompt instruction.
 - [x] Restore both data stores on Ubuntu and verify the phone-to-bot loop and
       automatic startup after reboot.
-- [ ] Confirm proactive delivery on the Lenovo during waking hours.
+- [ ] Deploy the scheduler update and verify `/end`, `/next`, the restored
+      pending time after reboot, and actual proactive delivery on the Lenovo.
 - [ ] Verify public HTTPS and webhook delivery once that phase is implemented.
 - [ ] If anything misbehaves, check `bot.log` tail and reply quality.
 

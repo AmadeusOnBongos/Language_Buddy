@@ -14,7 +14,7 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 ## Current status
 
 ### Done and working locally
-- Telegram bot core (`bot.py`): `/start`, `/bye`, free-text handling.
+- Telegram bot core (`bot.py`): `/start`, `/bye`, `/end`, `/next`, free-text handling.
 - Two-stage LLM pipeline per message (`conversation.py`):
   1. **Reviewer** — parses the user's message for errors, returns JSON (`topic`, `has_errors`, `errors[]` with German + English explanations).
   2. **Converser** — builds a natural German reply, injecting corrections (mainly for major errors) and past context.
@@ -22,7 +22,7 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 - Analytics capture (`db.py` + `schema.sql`): Postgres `db` service in `docker-compose.yml`; tables `sessions`, `exchanges`, `errors`, `llm_calls`, `proactive_messages`. `AnalyticsStore` is psycopg v3 + `ConnectionPool`, with sync internals wrapped in `asyncio.to_thread`. Reviewer `errors[]` and per-call model/token usage are persisted; capture failures only log a warning and never block a reply.
 - LLM clients (`llm_client.py`): `GroqClient` (default) and `OpenAIClient`, behind a common `LLMClient` interface, selected by `LLM_PROVIDER`.
 - Config via pydantic-settings from `.env` (`config.py`).
-- Scheduler (`scheduler.py`): persists `chat_id` on `/start`; uses `Application.job_queue` to fire a random-interval proactive message (60–240 min), only inside the waking-hours window; generates contextual topics via `ConversationManager.generate_topic(chat_id)` and remembers each successfully sent question in chat history; reschedules itself.
+- Scheduler (`scheduler.py`): one pending job for the chat registered with `/start`. After a successful reply or proactive send it waits for `SESSION_GAP_MINUTES` (30 by default), then spends a random 60–240 minutes inside waking hours, carrying any remaining delay into the next window. Incoming text cancels before reply generation; `/end` skips the idle period; `/next` and logs report the scheduled local time. Postgres keeps `proactive_schedule.next_run_at` separate from delivery history. Startup restores a future plan or schedules a fresh wait, with no immediate send.
 - Webhook + polling modes both wired (`BOT_MODE`), webhook path uses the bot token as a secret.
 - Phase 1 tidy-up (done): `get_recent_exchanges()` ordering fixed (fetch all → sort by timestamp → slice); `TIMEZONE` setting added (default `Europe/Berlin`, scheduler uses `ZoneInfo` + testable `is_waking_hours()`); `main.py` deleted; `run_bot.sh` fixed (`.venv`, strict mode, `exec`); `run_bot.ps1` + `run_bot.cmd` (double-click launcher for Windows) added; `requirements.txt` pinned; local `.venv` rebuilt; clean boot + scheduler firing verified in polling mode.
 - Reply/reviewer fixes (2026-12-08): converser prompted for short plain-text Telegram replies (no Markdown/tables); reviewer scopes errors to the newest message. `_parse_review_json()` accepts raw/fenced JSON or a JSON object surrounded by prose; empty/invalid output logs a warning. Parsed reviews are normalized before forwarding to the converser. Live error capture verified: exchange #3 saved `meinem Freunden` → `meinen Freunden` as a minor case error. Owner confirmed improved layout, although the model still sometimes emits Markdown markers.
@@ -34,7 +34,7 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 ### Not done / planned (see roadmap at bottom)
 - Phase 2A (analytics capture) is **done and verified**: schema, `AnalyticsStore`, reviewer `category`, token usage (`llm_calls`), session gap heuristic, proactive reply linking, `DATA_DIR` refactor, and the `db` compose service. Verified with synthetic data, a real Groq round-trip, DB-down degradation, and pool recovery.
 - Home-server webhooks (Phase 4) are **planned**. Choose direct Caddy hosting or an outbound tunnel based on ISP/router reachability. A VPS is an optional future hosting alternative.
-- The scheduler loop was verified on the Windows stack. Proactive delivery during waking hours on the Lenovo is still to be confirmed.
+- The new scheduler is verified locally with clock/messaging checks and a disposable Postgres schema upgrade. Deploy and verify `/end`, `/next`, waking-hours delivery, and restart recovery on the Lenovo.
 - Analytics dashboard (Streamlit) is **not** implemented yet. Postgres now accumulates history from day one.
 - No tests, no lint/typecheck config in the repo yet.
 
@@ -42,13 +42,13 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 
 | File | Role |
 | --- | --- |
-| `app/bot.py` | Telegram entrypoint (`python -m app.bot`). Sets up handlers, `conversation_manager`, scheduler. Stores manager in `app.bot_data` for the scheduler. |
+| `app/bot.py` | Telegram entrypoint (`python -m app.bot`). Sets up handlers, conversation manager and scheduler; restores the pending job in `post_init`. |
 | `app/conversation.py` | `ConversationManager`: `process_message()` (reviewer → converser → store), `generate_topic(chat_id)`, `remember_proactive_message()`, `clear_history()`. Per-chat history (last 20 messages), latest correction, and last five timestamped proactive questions. |
-| `app/scheduler.py` | Proactive-message job: `save_chat_id`/`load_chat_id` (via `chat_id.txt`), `send_proactive_message`, `schedule_next`, `setup_scheduler`. |
+| `app/scheduler.py` | `ProactiveScheduler`: plan, cancel, restore and send one proactive job; waking-hours arithmetic and `chat_id.txt` registration. |
 | `app/llm_client.py` | `LLMClient` ABC + `GroqClient`/`OpenAIClient` + `get_llm_client()` factory. |
 | `app/memory_store.py` | `MemoryStore`: ChromaDB collection + embedding; `add_exchange`, `search_similar`, `get_recent_exchanges`, `count`. |
 | `app/db.py` | `AnalyticsStore`: Postgres pool; sessions (gap heuristic), exchanges + errors + `llm_calls`, proactive rows, reply linking. |
-| `app/schema.sql` | Idempotent `CREATE TABLE/INDEX IF NOT EXISTS` applied at `AnalyticsStore` startup. Lives next to `db.py`. |
+| `app/schema.sql` | Idempotent schema setup, including `sessions.ended_at` and `proactive_schedule`, applied at `AnalyticsStore` startup. |
 | `app/paths.py` | `DATA_DIR` + `data_path()` helper; all mutable files (`chroma_data/`, `chat_id.txt`, `bot.log`) resolve through it. |
 | `app/prompts.py` | `REVIEWER_SYSTEM` (now includes error `category`), `CONVERSER_SYSTEM`, `TOPIC_GENERATOR` + prompt builders. |
 | `app/config.py` | `Settings` (pydantic-settings), reads `.env`, ignores extra keys shared with Compose. |
@@ -82,7 +82,7 @@ Environment: Windows dev machine + a Linux Mint laptop, **Python 3.10** (so the 
 
 ## Config (`config.py` / `.env`)
 
-Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PROVIDER` (groq/openai), `LLM_MODEL` (default `openai/gpt-oss-20b`), `LLM_API_KEY`, `LLM_BASE_URL`, `GERMAN_LEVEL` (A1-A2), `TIMEZONE` (default `Europe/Berlin`), `DATA_DIR` (default `.`), `DATABASE_URL` (optional; unset = analytics off), `SESSION_GAP_MINUTES` (default 15), `POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB` (Compose only), `RAG_*`, `EMBEDDING_MODEL`, `SCHEDULE_START_HOUR`/`SCHEDULE_END_HOUR`/`SCHEDULE_MIN/MAX_INTERVAL_MINUTES`, `BOT_MODE` (polling/webhook), `WEBHOOK_URL`/`WEBHOOK_PORT`, `REVIEWER_*`/`CONVERSER_TEMPERATURE`.
+Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PROVIDER` (groq/openai), `LLM_MODEL` (default `openai/gpt-oss-20b`), `LLM_API_KEY`, `LLM_BASE_URL`, `GERMAN_LEVEL` (A1-A2), `TIMEZONE` (default `Europe/Berlin`), `DATA_DIR` (default `.`), `DATABASE_URL` (optional; unset = analytics off), `SESSION_GAP_MINUTES` (default 30), `POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB` (Compose only), `RAG_*`, `EMBEDDING_MODEL`, `SCHEDULE_START_HOUR`/`SCHEDULE_END_HOUR`/`SCHEDULE_MIN/MAX_INTERVAL_MINUTES`, `BOT_MODE` (polling/webhook), `WEBHOOK_URL`/`WEBHOOK_PORT`, `REVIEWER_*`/`CONVERSER_TEMPERATURE`.
 
 ## Conventions
 
@@ -96,6 +96,7 @@ Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PRO
 ## Gotchas / watch-outs
 
 - The scheduler's waking-hours check uses `ZoneInfo(settings.timezone)` (default `Europe/Berlin`). When deploying, make sure `TIMEZONE` matches the owner's wall clock — log timestamps themselves are still server-local.
+- `SESSION_GAP_MINUTES` controls both proactive idle time and the analytics session gap (default 30). On an older deployment the owner must change an explicit `15` in `.env` and recreate the bot; existing history is retained. The next run is memory-only when analytics is off.
 - httpx logs full Telegram API URLs **including the bot token** into `bot.log` at INFO level. `bot.log` is gitignored, but never paste log excerpts publicly without redacting the token.
 - `GroqClient` uses OpenAI's newer **`responses` API** (`input=` / `instructions=` kwargs), not `chat.completions`. Only `OpenAIClient` uses `chat.completions`. Don't "fix" one to look like the other unless intentional.
 - `llama-3.1-8b-instant` has already been **retired** by Groq; default is now `openai/gpt-oss-20b`. Groq rotates its catalog — if a model 404s, list models with `client.models.list()` and update `LLM_MODEL`.
@@ -107,7 +108,7 @@ Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PRO
 - The embedding model is English-focused (`bge-small-en`) but the content is largely German — quality limitation, acceptable for now.
 - Webhook mode needs a public HTTPS endpoint. The current Compose stack handles polling and does not publish the bot port; the future reverse proxy or tunnel should reach it privately. Keep the token-based webhook URL out of shared output. Run only one poller per bot token during migration.
 - Proactive messages use a single `chat_id.txt` (personal-scale feature, one chat at a time).
-- Chroma exchanges are shared personal-scale memory (no `chat_id` metadata/filter). Reply history, retained reviews, and sent-question tracking are per chat; this does not make the vector store multi-user-isolated. Sent proactive questions live in Postgres and in-memory history, not standalone Chroma entries; duplicate-avoidance state is not reloaded after restart. The 48h proactive window does not change ordinary semantic retrieval of older exchanges.
+- Chroma exchanges are shared personal-scale memory (no `chat_id` metadata/filter). Reply history and retained reviews are per chat; this does not make the vector store multi-user-isolated. The topic prompt reads up to five recent sent questions and their reply status from Postgres, with in-memory context as fallback. They are not standalone Chroma entries. The 48h proactive window does not change ordinary semantic retrieval of older exchanges.
 - Windows dev shell is PowerShell (`run_bot.cmd` double-click); `run_bot.sh` is for the Linux Mint laptop.
 
 ## Documentation maintenance rules — IMPORTANT

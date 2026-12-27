@@ -115,6 +115,9 @@ Enter the existing Telegram token and a valid key for the configured LLM
 provider. Carry over any model, schedule, and `TIMEZONE` settings. Keep the
 source `RAG_COLLECTION_NAME` and `EMBEDDING_MODEL` so the restored Chroma
 collection remains usable. Set `BOT_MODE=polling` for the first boot.
+Use `SESSION_GAP_MINUTES=30` for the conversation-based scheduler unless you
+want a different quiet period. Older `.env` files may explicitly set `15`;
+the new code default will not override it.
 Compose sets the database URL inside the bot from `POSTGRES_*` and mounts
 `/data`; the source machine's host database address isn't used. `config
 --quiet` checks Compose configuration without displaying credentials or
@@ -296,16 +299,26 @@ sudo docker compose ps
    from the project directory **without** running `compose up` again. Send
    another Telegram message. Docker starts at boot, and the Compose services'
    `restart: unless-stopped` policy brings them back if left running.
-4. Check for a proactive send during the configured waking window. The
-   startup job checks after five seconds, but outside waking hours it retries
-   after 30 minutes. By default the window is 09:00–22:00 `Europe/Berlin`.
-   A quiet restart outside that window doesn't indicate a failed scheduler.
+4. Send `/next` to check the planned local time. If the restored Postgres
+   dump contains a future `proactive_schedule` row for this chat, the bot
+   reuses it if it's still inside waking hours. If it is overdue or the
+   backup predates the schedule table, startup plans a fresh wait. The
+   default waking window is 09:00–22:00 `Europe/Berlin`. Send `/end` to
+   verify that a new check-in is scheduled without the 30-minute quiet period.
+   Reply to the bot and check `/next` again to verify replacement.
 
 Normal replies, restored data access, and reboot recovery were confirmed on
 the Lenovo. Keep the old host stopped and retain backups outside the new
 server's SSD. If rolling back before further use, stop the new bot before
 starting the old one. If the new host has already handled messages, back up
 its data first: the two stores don't sync back to the old host.
+
+### Updating an existing polling deployment
+
+After pulling the new code, set `SESSION_GAP_MINUTES=30` in `.env` if the old
+value is still present, then run `sudo docker compose up -d --build bot`.
+Startup adds `sessions.ended_at` and `proactive_schedule` if missing. No
+volume reset or data restore is needed. Keep the Windows bot stopped.
 
 ### Troubleshooting
 
@@ -326,9 +339,11 @@ Review the output for any other secrets or private chat text before sharing.
   volumes. Send another message to verify.
 - **Polling conflict:** check that the old bot and any local Python launcher
   are stopped before retrying.
-- **No proactive send:** check for `Outside waking hours`, `No chat_id saved`,
-  or `Failed to send proactive message` in the logs. `/start` saves the chat ID
-  and resets short-term state; it doesn't erase the persistent stores.
+- **No proactive send:** check `/next` or `Next proactive check-in` in the logs.
+  Silence after a restart is expected. Check for `No chat_id saved`, a
+  schedule persistence warning, or `Failed to send proactive message`.
+  `/start` saves the chat ID and resets short-term state without erasing
+  Postgres or Chroma.
 
 See the [Project Guide](PROJECT_GUIDE.md#9-how-docker-is-used-to-deploy) for
 background and the [Timeline](TIMELINE.md) for what has been verified and what
