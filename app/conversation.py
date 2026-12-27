@@ -1,17 +1,38 @@
+import asyncio
+import hashlib
 import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
+from typing import Annotated
 from zoneinfo import ZoneInfo
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.config import settings
 from app.db import AnalyticsStore
 from app.llm_client import LLMClient, LLMResponse
 from app.memory_store import MemoryStore
-from app.prompts import build_converser_prompt, build_reviewer_prompt, build_topic_prompt
+from app.prompts import (
+    build_converser_prompt,
+    build_reviewer_prompt,
+    build_session_summary_prompt,
+    build_topic_prompt,
+)
 
 logger = logging.getLogger(__name__)
+
+SummaryItem = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
+
+
+class SessionSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recap: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    topics: list[SummaryItem] = Field(max_length=5)
+    open_follow_ups: list[SummaryItem] = Field(max_length=5)
+    resolved_updates: list[SummaryItem] = Field(max_length=5)
 
 
 def _llm_call(role: str, response: LLMResponse, latency_ms: int) -> dict:
@@ -25,7 +46,7 @@ def _llm_call(role: str, response: LLMResponse, latency_ms: int) -> dict:
     }
 
 
-def _parse_review_json(text: str) -> dict | None:
+def _parse_json_object(text: str) -> dict | None:
     if not text or not text.strip():
         return None
     cleaned = text.strip()
@@ -46,10 +67,12 @@ def _parse_review_json(text: str) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def _build_proactive_sessions(exchanges: list[dict], zone: ZoneInfo) -> list[dict]:
+def _build_proactive_sessions(
+    exchanges: list[dict], zone: ZoneInfo, *, text_budget: int = 6000
+) -> list[dict]:
     # Rows arrive newest first. Spend the text budget on the newest turns,
     # then put the retained turns back in reading order within each session.
-    remaining = 6000
+    remaining = text_budget
     sessions = {}
     turn_counts = {}
     for exchange in exchanges:
@@ -140,7 +163,7 @@ class ConversationManager:
         topic = None
         has_errors = False
         errors: list[dict] = []
-        review_json = _parse_review_json(review_result)
+        review_json = _parse_json_object(review_result)
         if review_json is None:
             logger.warning(
                 "Reviewer output was empty or unparseable (len=%d): %r",
@@ -238,6 +261,50 @@ class ConversationManager:
 
         return bot_reply
 
+    async def _prepare_session_summary(
+        self,
+        analytics: AnalyticsStore,
+        chat_id: int,
+        cutoff: datetime,
+        now: datetime,
+        zone: ZoneInfo,
+    ) -> dict | None:
+        exchanges = await analytics.latest_closed_session_for_summary(chat_id, cutoff, now)
+        if not exchanges:
+            return None
+
+        transcript = _build_proactive_sessions(exchanges, zone, text_budget=12000)[0]
+        newest = exchanges[0]
+        oldest = exchanges[len(transcript["exchanges"]) - 1]
+        source = json.dumps([oldest["id"], newest["id"], transcript], sort_keys=True)
+        fingerprint = hashlib.sha256(source.encode()).hexdigest()
+
+        if newest["source_fingerprint"] == fingerprint:
+            summary = SessionSummary.model_validate(newest["summary"]).model_dump()
+        else:
+            started = perf_counter()
+            response = await self.llm.async_chat(
+                build_session_summary_prompt(transcript), temperature=0.2
+            )
+            latency = int((perf_counter() - started) * 1000)
+            # Use the same tolerant object parsing as reviewer output, then validate fields.
+            parsed = _parse_json_object(response.content)
+            summary = SessionSummary.model_validate(parsed).model_dump()
+            await analytics.save_session_summary(
+                summary, fingerprint, newest, oldest, transcript["truncated"]
+            )
+            try:
+                await analytics.record_llm_call(**_llm_call("session_summary", response, latency))
+            except Exception:
+                logger.warning("Session summary LLM usage capture failed")
+
+        return {
+            "source_from": oldest["created_at"].astimezone(zone).isoformat(),
+            "source_to": newest["created_at"].astimezone(zone).isoformat(),
+            "truncated": transcript["truncated"],
+            **summary,
+        }
+
     async def generate_topic(self, chat_id: int) -> str:
         zone = ZoneInfo(settings.timezone)
         utc_now = datetime.now(timezone.utc)
@@ -245,6 +312,7 @@ class ConversationManager:
         cutoff = utc_now - timedelta(hours=48)
         recent_sessions = []
         recent_topics = []
+        session_summary = None
         questions = {
             sent_at: (text, False)
             for sent_at, text in self._proactive_questions.get(chat_id, [])
@@ -257,6 +325,22 @@ class ConversationManager:
                 recent_sessions = _build_proactive_sessions(exchanges, zone)
             except Exception as exc:
                 logger.warning("Could not load proactive conversation context: %s", exc)
+
+            if recent_sessions:
+                try:
+                    session_summary = await asyncio.wait_for(
+                        self._prepare_session_summary(
+                            self.analytics, chat_id, cutoff, utc_now, zone
+                        ),
+                        timeout=12,
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning("Session summary preparation timed out; using recent exchanges")
+                except Exception as exc:
+                    logger.warning(
+                        "Could not prepare session summary (%s); using recent exchanges",
+                        type(exc).__name__,
+                    )
 
             try:
                 stored_questions = await self.analytics.recent_proactive_questions(
@@ -291,6 +375,7 @@ class ConversationManager:
             recent_sessions=recent_sessions,
             recent_questions=recent_questions,
             current_time=now.isoformat(),
+            session_summary=session_summary,
         )
         started = perf_counter()
         response = await self.llm.async_chat(

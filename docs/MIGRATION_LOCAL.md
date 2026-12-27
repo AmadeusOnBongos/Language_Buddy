@@ -141,6 +141,9 @@ The two files are:
 
 Postgres history is used for proactive topic context; Chroma memory is used
 for ordinary reply recall. Restoring one does not substitute for the other.
+On newer versions the Postgres dump also carries saved `session_summaries`.
+Older dumps without that table still restore normally: startup creates it,
+and the bot fills it on demand as check-ins are prepared.
 
 You don't need to copy `fastembed_cache/`; the model downloads on first use
 on the new server. Omit `bot.log`: it can contain the Telegram token. The

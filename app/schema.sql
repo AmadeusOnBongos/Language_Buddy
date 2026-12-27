@@ -25,6 +25,18 @@ CREATE TABLE IF NOT EXISTS exchanges (
 CREATE INDEX IF NOT EXISTS idx_exchanges_chat_created
     ON exchanges (chat_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS session_summaries (
+    session_id BIGINT PRIMARY KEY REFERENCES sessions (id) ON DELETE CASCADE,
+    summary JSONB NOT NULL,
+    source_fingerprint TEXT NOT NULL,
+    source_first_exchange_id BIGINT NOT NULL,
+    source_last_exchange_id BIGINT NOT NULL,
+    source_started_at TIMESTAMPTZ NOT NULL,
+    source_ended_at TIMESTAMPTZ NOT NULL,
+    source_truncated BOOLEAN NOT NULL,
+    generated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS errors (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     exchange_id BIGINT NOT NULL REFERENCES exchanges (id) ON DELETE CASCADE,

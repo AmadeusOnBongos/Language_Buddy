@@ -511,6 +511,27 @@ retrieved entry IDs and cosine distances (lower is closer, not a probability).
 Proactive logs show how many session excerpts, exchanges, and sent questions
 went into the prompt.
 
+#### Lazy session summaries
+
+The bot doesn't summarize after each turn, after `/end`, or at the instant
+the idle window expires. When a check-in is due, it looks for the newest
+eligible practice session that ended explicitly or reached the idle threshold.
+Every exchange in that session must be within the same 48-hour window used for
+recent context. A standalone check-in with no user exchange isn't a session.
+
+The summary uses the newest 40 exchanges and up to 12,000 characters of
+transcript text. It stores a short recap, topics, open follow-ups, and resolved
+updates. `session_summaries` saves the source exchange IDs and timestamps,
+whether the input was an excerpt, and a fingerprint of that input. If the
+input matches on a later check-in, the bot reuses the saved summary after
+restart too. Changed input triggers regeneration on demand.
+
+This adds at most one model call to a check-in. If the summary lookup,
+generation, or save fails or doesn't finish within 12 seconds, the bot uses
+the recent raw turns. A newer user message takes precedence over the summary.
+The Postgres row can support future dashboard browsing; exchange counts,
+corrections, and reply rates still come from the original records.
+
 For a direct retrieval inspection, open Python inside the running bot container:
 
 ```bash
@@ -565,7 +586,7 @@ analytics, so asking for clarification does not double-count a mistake. This
 grounding improves consistency but does not independently verify the reviewer.
 
 **Reviewer JSON reliability:** models sometimes wrap JSON in a Markdown code
-fence or put prose around it. `_parse_review_json()` accepts those wrappers as
+fence or put prose around it. `_parse_json_object()` accepts those wrappers as
 well as raw JSON. The parsed review is serialized consistently before being
 passed to the converser, so spaces in JSON do not decide whether corrections
 are included. Empty or malformed output logs a warning and the conversation
@@ -716,6 +737,7 @@ existing database.
 | `llm_calls` | one LLM API call | `exchange_id`, `role` (reviewer/converser/topic), `model`, `input_tokens`, `output_tokens`, `latency_ms` | Cost/performance analytics |
 | `proactive_messages` | one scheduled nudge | `topic_text`, `sent_at`, `replied_at`, `reply_exchange_id` | Nudge effectiveness (sent vs replied) |
 | `proactive_schedule` | one pending check-in per registered chat | `chat_id`, `next_run_at` | Restore the timer and expose the next run to a future dashboard |
+| `session_summaries` | one cached summary per eligible closed session | `session_id`, `summary`, source range and fingerprint, `generated_at` | Proactive context and future practice-history browsing |
 
 Notes:
 - IDs use `BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`.
@@ -1075,7 +1097,8 @@ questions must be appended here (and their answers folded into the doc).
 | 20 | Can webhooks work at home, and how would a domain work for the bot and portfolio? | §5.13 and §9.6: a public HTTPS hostname can reach the home server directly or through an outbound tunnel. |
 | 21 | Why didn't restarting the server send a proactive message? Can I see the next scheduled time? | §5.14: the new scheduler restores or creates a future plan instead of sending at startup. Use `/next` or the logs. |
 | 22 | What is a session gap, and how do I end a conversation? | §5.15: the gap groups practice for analytics and defines the quiet period. `/end` closes it now without clearing memory. |
-| 23 | Why not use Postgres or whole sessions for proactive context? | §5.10: Postgres now provides chat-scoped session excerpts. Cached session summaries are a possible follow-up if truncation misses useful context. |
+| 23 | Why not use Postgres or whole sessions for proactive context? | §5.10: Postgres provides chat-scoped session excerpts plus a summary of one eligible closed session. |
+| 24 | When does a session get summarized? | §5.10: lazily, when a proactive check-in first needs it. `/end` and the idle boundary don't trigger a summary call. |
 
 If anything here is still unclear, that means the doc needs expanding — note it
 and update the relevant section.

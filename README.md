@@ -58,6 +58,11 @@ the bot can understand your answer. This short-term sent-question history resets
 on `/start`, `/bye`, or restart; Postgres still supplies recent sent questions
 and reply status.
 
+When a check-in is due, the bot can summarize the latest eligible closed
+session and cache it in Postgres. Later check-ins reuse that summary alongside
+recent turns. It doesn't generate a summary after every message or at the moment
+the session ends.
+
 The bot plans its next check-in after 30 minutes of quiet plus a random wait
 that only counts during waking hours. Sending a new message replaces the plan;
 `/end` ends the conversation immediately and starts the random wait. `/next`

@@ -327,8 +327,15 @@ and 24 exchanges, and a 6,000-character transcript budget with excerpt
 markers. Latest distinct topic labels replace the old slice that could pick
 older labels. Verified with disposable Postgres and a mocked LLM call,
 including newer recovery context, historical rows without sessions, and a
-neutral fallback. No schema or timing changes. Cached summaries are deferred
-until real sessions show whether the transcript cap drops useful context.
+neutral fallback. No schema or timing changes in that update.
+
+**Lazy session summaries:** a due check-in can generate and cache one
+structured summary for the latest eligible closed practice session. The
+source must fit within the 48-hour window; validation errors, write errors,
+and preparation timeouts use the raw transcript fallback. Added
+`session_summaries` to startup SQL. Local disposable-Postgres and mocked
+model checks passed for closure, age eligibility, cache reuse, source updates,
+input bounds, and fallback. Live Lenovo verification remains pending.
 
 ### Phase 4 — Public HTTPS + Telegram webhooks on the home server
 

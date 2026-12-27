@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Optional
 
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 logger = logging.getLogger(__name__)
@@ -190,6 +191,74 @@ class AnalyticsStore:
                 (chat_id, since, until),
             )
             return exchanges, [row["topic"] for row in cur.fetchall()]
+
+    async def latest_closed_session_for_summary(
+        self, chat_id: int, since: datetime, until: datetime
+    ) -> list[dict]:
+        return await asyncio.to_thread(self._latest_closed_session_for_summary, chat_id, since, until)
+
+    def _latest_closed_session_for_summary(
+        self, chat_id: int, since: datetime, until: datetime
+    ) -> list[dict]:
+        with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                """
+                WITH candidate AS (
+                    SELECT s.id, count(*) AS turn_count
+                    FROM sessions AS s
+                    JOIN exchanges AS e ON e.session_id = s.id AND e.chat_id = s.chat_id
+                    WHERE s.chat_id = %s AND s.last_activity_at >= %s
+                        AND COALESCE(s.ended_at, s.last_activity_at + %s) <= %s
+                    GROUP BY s.id
+                    HAVING min(e.created_at) >= %s AND max(e.created_at) <= %s
+                    ORDER BY max(e.created_at) DESC, max(e.id) DESC
+                    LIMIT 1
+                )
+                SELECT c.id AS group_id, c.turn_count, false AS has_older_turns,
+                    e.id, e.created_at, e.user_message, e.bot_reply,
+                    saved.summary, saved.source_fingerprint
+                FROM candidate AS c
+                JOIN exchanges AS e ON e.session_id = c.id AND e.chat_id = %s
+                LEFT JOIN session_summaries AS saved ON saved.session_id = c.id
+                ORDER BY e.created_at DESC, e.id DESC LIMIT 40
+                """,
+                (chat_id, since, self._session_gap, until, since, until, chat_id),
+            )
+            return cur.fetchall()
+
+    async def save_session_summary(
+        self, summary: dict, fingerprint: str, newest: dict, oldest: dict, truncated: bool
+    ) -> None:
+        await asyncio.to_thread(
+            self._save_session_summary, summary, fingerprint, newest, oldest, truncated
+        )
+
+    def _save_session_summary(
+        self, summary: dict, fingerprint: str, newest: dict, oldest: dict, truncated: bool
+    ) -> None:
+        with self._pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO session_summaries (
+                    session_id, summary, source_fingerprint, source_first_exchange_id,
+                    source_last_exchange_id, source_started_at, source_ended_at, source_truncated
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (session_id) DO UPDATE SET
+                    summary = EXCLUDED.summary,
+                    source_fingerprint = EXCLUDED.source_fingerprint,
+                    source_first_exchange_id = EXCLUDED.source_first_exchange_id,
+                    source_last_exchange_id = EXCLUDED.source_last_exchange_id,
+                    source_started_at = EXCLUDED.source_started_at,
+                    source_ended_at = EXCLUDED.source_ended_at,
+                    source_truncated = EXCLUDED.source_truncated,
+                    generated_at = now()
+                WHERE session_summaries.source_fingerprint <> EXCLUDED.source_fingerprint
+                """,
+                (
+                    newest["group_id"], Jsonb(summary), fingerprint, oldest["id"], newest["id"],
+                    oldest["created_at"], newest["created_at"], truncated,
+                ),
+            )
 
     async def recent_proactive_questions(
         self, chat_id: int, since: datetime, until: datetime
