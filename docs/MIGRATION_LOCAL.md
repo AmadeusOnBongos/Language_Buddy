@@ -373,10 +373,16 @@ checks connectivity without opening a public endpoint. A temporary tunnel to a
 dummy page on the Lenovo was verified over mobile data. Keep the public TCP 443
 forward disabled and Caddy stopped (`sudo docker compose stop caddy`).
 
+Find the assigned development domain in the ngrok dashboard's **Domains**
+page. Use that exact HTTPS address in the commands below (replace
+`YOUR-ASSIGNED-HOSTNAME`) and in the bot's `WEBHOOK_URL`. The first switch from
+foreground ngrok to a service produced a different URL; passing `--url`
+explicitly and matching Telegram's registration fixed delivery.
+
 1. In one Lenovo SSH terminal, run:
 
    ```bash
-   ngrok http http://127.0.0.1:8443 --inspect=false
+   ngrok http http://127.0.0.1:8443 --inspect=false --url=https://YOUR-ASSIGNED-HOSTNAME
    ```
 
    The `Forwarding` line shows the public `https://` address on the left and
@@ -409,10 +415,65 @@ forward disabled and Caddy stopped (`sudo docker compose stop caddy`).
    whenever you rebuild or recreate the bot for this deployment; `ps`, `logs`,
    `exec`, and `restart` can use the normal Compose file.
 
-Proceed to [webhook verification](#verifying-the-webhook). Leave ngrok in the
-foreground until the Telegram test passes, then configure it as an
-[ngrok service](https://ngrok.com/docs/gateway/agent/service/) and verify both
-the tunnel and bot after a reboot.
+Proceed to [webhook verification](#verifying-the-webhook). Once a real
+Telegram message gets a reply, move ngrok into a service.
+
+#### Run ngrok automatically with systemd
+
+On the Lenovo, as the same regular user who ran ngrok in the foreground, paste
+the following block after replacing `YOUR-ASSIGNED-HOSTNAME`. The service runs
+under that user so it can find the existing ngrok credentials. The command
+fills in the username and ngrok binary path; the service file does not
+contain a token.
+
+```bash
+sudo tee /etc/systemd/system/language-buddy-ngrok.service >/dev/null <<EOF
+[Unit]
+Description=Language Buddy ngrok tunnel
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=$(id -un)
+ExecStart=$(command -v ngrok) http http://127.0.0.1:8443 --inspect=false --url=https://YOUR-ASSIGNED-HOSTNAME
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+```
+
+In the first SSH tab, press **Ctrl+C** to stop foreground ngrok. Then run the
+following in the other tab. `enable --now` starts the service and enables it
+at boot. The local ngrok status endpoint shows the public URL and where it
+forwards requests.
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now language-buddy-ngrok
+systemctl is-active language-buddy-ngrok
+curl -sS --max-time 5 http://127.0.0.1:4040/api/endpoints
+```
+
+Expect `active` and the assigned hostname forwarding to
+`http://127.0.0.1:8443`. If the service is already running and you edit the
+unit, run `sudo systemctl daemon-reload` and
+`sudo systemctl restart language-buddy-ngrok` to apply the edit. If you also
+changed `WEBHOOK_URL` in the bot's `.env`, recreate the bot so it reads the
+new value and registers it with Telegram. A plain `restart` won't reload it:
+
+```bash
+sudo docker compose -f docker-compose.yml -f docker-compose.ngrok.yml up -d --no-deps --force-recreate bot
+```
+
+After confirming a real Telegram reply with foreground ngrok stopped, send
+`/end` and note the time from `/next`. Reboot, reconnect over SSH, and check
+`systemctl is-active language-buddy-ngrok`, the endpoint URL, and
+`sudo docker compose ps -a bot db` **before** running any `compose up` command.
+Send `/next` before a normal message: a still-future time should be restored,
+while normal chat replaces it. Then send a normal message to verify replies.
+The owner confirmed this sequence on the Lenovo.
 
 ### Verifying the webhook
 
@@ -456,13 +517,19 @@ sudo docker compose logs --no-color --tail=120 bot 2>&1 |
 
 Review the output for any other secrets or private chat text before sharing.
 
+- **ngrok service is active but Telegram gets no reply:** check
+   `curl -sS --max-time 5 http://127.0.0.1:4040/api/endpoints` and compare
+   the public URL and destination with [Telegram's registration](#verifying-the-webhook).
+   A `Started` journal entry only confirms systemd launched the process.
+   Read the tunnel's service logs with
+   `sudo journalctl -u language-buddy-ngrok -n 40 --no-pager`.
 - **Telegram replies with the generic error; logs show Groq `401 Invalid API
   Key`:** the original migration hit this after Chroma retrieval succeeded.
   Update `LLM_API_KEY` in the server's `.env`, then run
   `sudo docker compose up -d --no-deps --force-recreate bot`. A plain
   `restart` doesn't reload the environment file; recreation keeps the data
-   volumes. When using ngrok, include `-f docker-compose.yml -f docker-compose.ngrok.yml`
-   before `up` to preserve the loopback binding. Send another message to verify.
+   volumes. When using ngrok, use the two-file recreation command above to
+   preserve the loopback binding. Send another message to verify.
 - **Polling conflict:** check that the old bot and any local Python launcher
   are stopped before retrying.
 - **No proactive send:** check `/next` or `Next proactive check-in` in the logs.

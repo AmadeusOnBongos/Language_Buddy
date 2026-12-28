@@ -805,10 +805,11 @@ First run downloads the embedding model (~80 MB) via FastEmbed.
 
 ## 9. How Docker is used to deploy
 
-The bot runs on a Lenovo at home. The application and data were migrated and
-polling survived a reboot. Public HTTPS and webhooks are the next deployment
-milestone; the portfolio is a separate future service. For the complete
-command sequence on a replacement machine, use [MIGRATION_LOCAL](MIGRATION_LOCAL.md).
+The bot runs on the Lenovo using Telegram webhooks through ngrok. The original
+polling migration worked, and the later webhook cutover verified that the
+tunnel, bot, and pending schedule all came back after a reboot. The portfolio
+is a separate future service. For the complete command sequence on a
+replacement machine, use [MIGRATION_LOCAL](MIGRATION_LOCAL.md).
 
 ### 9.1 Hardware and Ubuntu installation (complete)
 
@@ -947,17 +948,19 @@ retrieval succeeded. Correcting `.env` and recreating the bot container fixed it
 A restart alone doesn't reload the environment file. See
 [MIGRATION_LOCAL](MIGRATION_LOCAL.md) for the full procedure and troubleshooting.
 
-For regular use, run these from the project directory (prefix with `sudo` on
-the Lenovo):
+For regular use, run these from the project directory. On the Lenovo, prefix
+the commands with `sudo` and use both Compose files for `up` so Docker preserves
+ngrok's loopback port. The table shows the Lenovo commands without `sudo`;
+for local polling, omit both `-f` options.
 
 | Action | Command |
 | --- | --- |
-| Start the stack in the background | `docker compose up -d` |
+| Start the bot and its database in the background | `docker compose -f docker-compose.yml -f docker-compose.ngrok.yml up -d bot` |
 | See what is running | `docker compose ps` |
 | Stop it and keep the data | `docker compose stop` |
 | Stop only the bot | `docker compose stop bot` |
 | Restart the bot with the existing image | `docker compose restart bot` |
-| Rebuild after a code change | `docker compose up -d --build bot` |
+| Rebuild after a code change | `docker compose -f docker-compose.yml -f docker-compose.ngrok.yml up -d --build bot` |
 
 Closing SSH leaves detached containers running. Compose's `restart:
 unless-stopped` policy brings running services back when Docker restarts;
@@ -990,7 +993,11 @@ route for the bot. `docker-compose.ngrok.yml` adds a loopback-only port
 mapping: ngrok running on the Lenovo can reach the container at
 `127.0.0.1:8443`, but another LAN device cannot reach that address on the
 Lenovo. ngrok handles public HTTPS; python-telegram-bot still checks the
-webhook secret. The live Telegram cutover is pending.
+webhook secret. The `language-buddy-ngrok` systemd service runs the tunnel
+without an open SSH window. Its `--url` flag pins the assigned hostname,
+which must match what the bot registers with Telegram. `systemd` starts the
+tunnel on boot, while Docker starts the bot and Postgres. Live Telegram
+replies and schedule recovery were verified after a reboot.
 See [the runbook](MIGRATION_LOCAL.md#switching-the-lenovo-to-webhooks-with-ngrok).
 
 The free ngrok hostname is enough for the bot. It does not provide branded
@@ -1005,8 +1012,8 @@ and custom hostnames without moving the containers or their data.
 | Decision | Choice | Why |
 | --- | --- | --- |
 | Deploy target | Lenovo home server + Ubuntu + Docker | Reuse existing hardware; Compose stays portable |
-| Telegram mode | Polling for migration checks, then webhook | Verify the home stack first, then learn public HTTPS deployment |
-| Public HTTPS | Outbound ngrok for the bot; optional direct Caddy | Inbound HTTPS timed out on the current network; ngrok passed the external test |
+| Telegram mode | Webhook on the Lenovo; polling remains the local default | The public endpoint delivers updates without the bot polling Telegram |
+| Public HTTPS | Pinned ngrok hostname for the bot; optional direct Caddy | Inbound HTTPS timed out on the current network; ngrok delivery survived a reboot |
 | Timezone | `Europe/Berlin` | Owner's wall clock; set `TZ` in container |
 | Analytics DB | Postgres | Learning goal; opens `pgvector` path |
 | Capture timing | Now, dashboard later | Accumulate history from day one |
@@ -1108,6 +1115,7 @@ questions must be appended here (and their answers folded into the doc).
 | 22 | What is a session gap, and how do I end a conversation? | §5.15: the gap groups practice for analytics and defines the quiet period. `/end` closes it now without clearing memory. |
 | 23 | Why not use Postgres or whole sessions for proactive context? | §5.10: Postgres provides chat-scoped session excerpts plus a summary of one eligible closed session. |
 | 24 | When does a session get summarized? | §5.10: lazily, when a proactive check-in first needs it. `/end` and the idle boundary don't trigger a summary call. |
+| 25 | How does ngrok keep running after SSH closes, and how do we keep the URL fixed? | §9.6: systemd runs the agent independently of SSH. Pin its assigned hostname with `--url` and use the same address in the bot's `WEBHOOK_URL`. |
 
 If anything here is still unclear, that means the doc needs expanding — note it
 and update the relevant section.
@@ -1120,8 +1128,6 @@ These are intentionally not explained in depth yet because they aren't built or
 finalized. When implemented, add a detailed section (what it is, tools, how it
 works) and update this list:
 
-- **Live HTTPS / webhook cutover** (Phase 4) — external verification and
-  Telegram registration remain pending.
 - **Recurring off-host backups** — deferred, low priority. The one-time
   transfer and restore are documented in [MIGRATION_LOCAL](MIGRATION_LOCAL.md).
 - **Portfolio hosting and optional VPS provisioning** — separate future work.

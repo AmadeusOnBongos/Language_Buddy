@@ -44,14 +44,14 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
 - **Contextual proactive messages:** openers now use bounded Postgres sessions
   for the registered chat. Local SQL and prompt checks passed; the updated
   topic picker still needs a live Lenovo check.
-- **Phase 3 is complete:** the Lenovo runs the migrated bot in polling mode.
+- **Phase 3 is complete:** the Lenovo first ran the migrated bot in polling mode.
   The owner confirmed normal replies and reboot recovery. The
   [local migration runbook](MIGRATION_LOCAL.md) records setup through cutover.
-- **Conversation-based scheduling is implemented and tested locally.** The
-  Lenovo still needs the scheduler update and a delivery check.
-- **Phase 4 is in cutover:** inbound HTTPS with Caddy timed out. An outbound
-  ngrok tunnel reached a Lenovo test page from mobile data; live Telegram
-  delivery and reboot verification are pending.
+- **Conversation-based scheduling is deployed.** `/end`, `/next`, and pending
+  schedule recovery passed on the Lenovo. A live proactive delivery and
+  session-summary check remain.
+- **Phase 4 is complete:** the Lenovo runs Telegram webhooks through ngrok.
+  The pinned hostname, live replies, and reboot recovery were verified.
 - **Dashboard has NOT started.** Capture is live, so history accumulates now.
 - **Fresh phone/reviewer capture checks remain** — see §9 "Outstanding verification".
 
@@ -148,8 +148,8 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
 | Decision | Choice | Why |
 | --- | --- | --- |
 | Deploy target | Lenovo home server + Ubuntu + Docker | Reuse existing hardware; VPS remains optional |
-| Telegram mode | Polling for migration verification; webhook as the next milestone | Verify the move independently of DNS and HTTPS, then learn webhook deployment |
-| Public HTTPS | Caddy for direct hosting, or an outbound tunnel | Choose after checking ISP reachability and router access |
+| Telegram mode | Polling for the initial migration; webhooks for the live Lenovo deployment | Verify the data move first, then switch to incoming Telegram updates |
+| Public HTTPS | ngrok with a pinned address on the Lenovo; Caddy as a direct-hosting option | Inbound TCP 443 timed out on the current network |
 | Timezone | `Europe/Berlin` | Owner's wall clock; set `TZ` in container |
 | `main.py` | Deleted | Unused scaffold; no FastAPI needed — PTB serves its own webhook |
 | Venv folder | `.venv` everywhere | Python default, editor auto-detect, matches Mint laptop |
@@ -319,8 +319,9 @@ waking window; text replaces the plan, `/end` skips the idle period, and
 `/next` exposes the time. Postgres saves the pending time separately from
 sent-question history, and recent reply status can inform the next prompt.
 Confirmed locally with controlled-time scheduler checks and a disposable
-Postgres upgrade from the older session schema. Live Lenovo verification is
-pending; see [MIGRATION_LOCAL](MIGRATION_LOCAL.md#updating-an-existing-polling-deployment).
+Postgres upgrade from the older session schema. The later webhook cutover
+verified `/end`, `/next`, and schedule recovery on the Lenovo; live delivery
+during the waking window still needs checking.
 
 **Proactive topic context:** Moved chronological recall from Chroma to
 chat-scoped Postgres sessions. Uses a 48-hour window, up to three sessions
@@ -338,7 +339,7 @@ and preparation timeouts use the raw transcript fallback. Added
 model checks passed for closure, age eligibility, cache reuse, source updates,
 input bounds, and fallback. Live Lenovo verification remains pending.
 
-### Phase 4 — Public HTTPS + Telegram webhooks on the home server
+### Phase 4 — Public HTTPS + Telegram webhooks on the home server ✅ DONE
 
 The router's public WAN IPv4 matched the external IPv4, and DuckDNS resolved
 correctly. Caddy worked on the LAN, but Let's Encrypt and a phone on mobile
@@ -346,7 +347,14 @@ data could not connect to TCP 443 even after the forward was configured.
 An ngrok dummy-page tunnel succeeded from mobile data. The optional
 `docker-compose.ngrok.yml` overlay binds the bot only to the Lenovo's
 loopback address (`127.0.0.1:8443`) so the host-installed agent can reach it.
-Live Telegram delivery and ngrok startup after a reboot remain pending.
+
+**2026-12-28 cutover:** Real Telegram replies worked in webhook mode. The
+move from foreground ngrok to `language-buddy-ngrok.service` initially opened
+a different URL, leaving Telegram pointing at the old one. Pinning the
+assigned HTTPS address with `--url` and recreating the bot with the matching
+`WEBHOOK_URL` restored replies. After a Lenovo reboot, the owner confirmed
+that ngrok came back at the same address, the containers started, `/next`
+showed the restored plan, and a new Telegram message received a reply.
 
 The Compose `webhook` profile adds Caddy, which proxies only
 `POST /telegram/webhook` to the bot's private port. The bot installs the PTB
@@ -466,9 +474,12 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
 - [ ] Occasional bold/italic Markdown markers remain despite the prompt instruction.
 - [x] Restore both data stores on Ubuntu and verify the phone-to-bot loop and
       automatic startup after reboot.
-- [ ] Deploy the scheduler update and verify `/end`, `/next`, the restored
-      pending time after reboot, and actual proactive delivery on the Lenovo.
-- [ ] Verify public HTTPS and webhook delivery once that phase is implemented.
+- [x] Deploy the scheduler update and verify `/end`, `/next`, and the restored
+      pending time after reboot on the Lenovo.
+- [x] Verify public HTTPS and Telegram webhook replies through ngrok, including
+      after reboot.
+- [ ] Observe a live waking-hours check-in on the Lenovo and verify proactive
+      context and session-summary creation/reuse on eligible check-ins.
 - [ ] If anything misbehaves, check `docker compose logs --tail=100 bot` and reply quality.
 
 ---
@@ -489,9 +500,9 @@ source .venv/bin/activate
 python -m app.bot
 ```
 
-The Lenovo is the active deployment. Keep only one poller per bot token.
-For another home-host move, use [MIGRATION_LOCAL](MIGRATION_LOCAL.md). The next
-deployment phase is public HTTPS and webhooks; see §9 for open checks.
+The Lenovo is the active webhook deployment. Keep the Windows poller stopped.
+For another home-host move, use [MIGRATION_LOCAL](MIGRATION_LOCAL.md). See §9
+for the remaining live application checks.
 
 **Defaults already chosen** (unless the owner changes them): psycopg v3 sync +
 `asyncio.to_thread`; no ORM; no Alembic yet; do the `DATA_DIR` refactor now;

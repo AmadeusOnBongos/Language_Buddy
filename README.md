@@ -17,7 +17,7 @@ Built as an entry for the Gemma4 hackathon and as a hands-on project for learnin
 - Everything above works locally (Windows/any Python 3.10+ machine).
 - **Progress tracking is live** — analytics capture runs against a local Postgres container.
 - **Dockerization is complete** — bot + Postgres, persistent memory, conversations and proactive delivery were verified locally.
-- **Home deployment:** the Lenovo's migrated data and reboot recovery were verified in polling mode. A public ngrok test page reached the Lenovo from mobile data; the live Telegram webhook cutover is pending. See [the migration guide](docs/MIGRATION_LOCAL.md#switching-the-lenovo-to-webhooks-with-ngrok).
+- **Home deployment:** the Lenovo runs the bot in webhook mode through ngrok. Telegram replies and schedule recovery were verified after a reboot, with the tunnel starting automatically on the same HTTPS address. See [the migration guide](docs/MIGRATION_LOCAL.md#switching-the-lenovo-to-webhooks-with-ngrok).
 
 ## Getting started (run it yourself)
 
@@ -79,7 +79,7 @@ shows the planned local time. Postgres keeps the pending time across restarts.
 - [x] **Progress tracking** — Postgres capture of sessions, exchanges, corrections, tokens and nudges
 - [x] **Dockerize** — container + Compose setup with persistent storage
 - [x] **Deploy to the home server** — configuration and data migrated; polling and reboot recovery verified
-- [ ] **Enable Telegram webhooks** — ngrok tunnel on the Lenovo, then live delivery and reboot verification
+- [x] **Enable Telegram webhooks** — ngrok tunnel, live replies, and reboot recovery verified on the Lenovo
 - [ ] **Optional: VPS hosting** — the same Compose stack can move to a rented server later
 - [ ] **Future ideas** — practice streaks, a `/stop` quiet mode, and a small stats site
 
