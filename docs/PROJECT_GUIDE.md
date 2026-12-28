@@ -984,10 +984,19 @@ No domain or inbound ports are needed for polling.
 
 The Compose `webhook` profile adds Caddy and persists its certificate data.
 Caddy forwards just `POST /telegram/webhook`; everything else gets 404.
-The bot and Postgres stay off public ports. The bot uses python-telegram-bot's
-`webhooks` extra to receive updates and validate the separate webhook secret.
-The Lenovo has a public WAN IPv4, but external HTTPS and the live Telegram
-cutover still need verification. See [the runbook](MIGRATION_LOCAL.md#switching-the-lenovo-to-webhooks-with-caddy).
+On the Lenovo's current network, the direct HTTPS test timed out. The
+outbound ngrok agent reached a dummy page from mobile data and is the chosen
+route for the bot. `docker-compose.ngrok.yml` adds a loopback-only port
+mapping: ngrok running on the Lenovo can reach the container at
+`127.0.0.1:8443`, but another LAN device cannot reach that address on the
+Lenovo. ngrok handles public HTTPS; python-telegram-bot still checks the
+webhook secret. The live Telegram cutover is pending.
+See [the runbook](MIGRATION_LOCAL.md#switching-the-lenovo-to-webhooks-with-ngrok).
+
+The free ngrok hostname is enough for the bot. It does not provide branded
+hostnames for multiple projects, and visitors to a portfolio would see a
+browser notice. A future portfolio and its demos can use a separate domain
+and custom hostnames without moving the containers or their data.
 
 ---
 
@@ -997,7 +1006,7 @@ cutover still need verification. See [the runbook](MIGRATION_LOCAL.md#switching-
 | --- | --- | --- |
 | Deploy target | Lenovo home server + Ubuntu + Docker | Reuse existing hardware; Compose stays portable |
 | Telegram mode | Polling for migration checks, then webhook | Verify the home stack first, then learn public HTTPS deployment |
-| Public HTTPS | Direct Caddy hosting first, outbound tunnel as fallback | Router WAN IPv4 is public; verify the inbound path from outside the LAN |
+| Public HTTPS | Outbound ngrok for the bot; optional direct Caddy | Inbound HTTPS timed out on the current network; ngrok passed the external test |
 | Timezone | `Europe/Berlin` | Owner's wall clock; set `TZ` in container |
 | Analytics DB | Postgres | Learning goal; opens `pgvector` path |
 | Capture timing | Now, dashboard later | Accumulate history from day one |

@@ -34,7 +34,7 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 
 ### Not done / planned (see roadmap at bottom)
 - Phase 2A (analytics capture) is **done and verified**: schema, `AnalyticsStore`, reviewer `category`, token usage (`llm_calls`), session gap heuristic, proactive reply linking, `DATA_DIR` refactor, and the `db` compose service. Verified with synthetic data, a real Groq round-trip, DB-down degradation, and pool recovery.
-- Home-server webhooks (Phase 4): direct Caddy setup is implemented, with the public HTTPS test and Lenovo cutover pending. The router's WAN IPv4 is public and matches the public address; an outbound tunnel remains the fallback if inbound HTTPS fails.
+- Home-server webhooks (Phase 4): public inbound TCP 443 timed out on the Lenovo's current network. An ngrok tunnel to a dummy page worked from mobile data; the bot's live cutover and reboot test are pending.
 - The new scheduler is verified locally with clock/messaging checks and a disposable Postgres schema upgrade. Deploy and verify `/end`, `/next`, waking-hours delivery, and restart recovery on the Lenovo.
 - Analytics dashboard (Streamlit) is **not** implemented yet. Postgres now accumulates history from day one.
 - No tests, no lint/typecheck config in the repo yet.
@@ -56,6 +56,7 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 | `Dockerfile` | Builds the bot image: `python:3.10-slim` + `libgomp1`, installs `requirements.txt` in a cached layer, copies `app/`, runs `python -m app.bot`; sets `FASTEMBED_CACHE_PATH=/data/fastembed_cache`. |
 | `.dockerignore` | Keeps secrets, local data, `.venv`, `.git`, and docs out of the image build context. |
 | `docker-compose.yml` | `db` and `bot` with persistent data volumes, plus optional `caddy` in the `webhook` profile. Only Caddy publishes a public port; Docker caps bot and Caddy logs. |
+| `docker-compose.ngrok.yml` | Optional overlay for the Lenovo's host-installed ngrok agent. Forces webhook mode and publishes the bot's webhook listener to the host only (`127.0.0.1:8443`). |
 | `Caddyfile` | Terminates public HTTPS and proxies only `POST /telegram/webhook` to the bot over the Compose network. |
 | `run_bot.sh` | Linux launcher (`exec .venv/bin/python -m app.bot`). Fails fast with a clear error if `.venv` is missing. |
 | `run_bot.ps1` | Windows launcher (same idea, via `.venv\Scripts\python.exe -m app.bot`). |
@@ -108,7 +109,7 @@ Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PRO
 - `AnalyticsStore` uses binary psycopg wheels + a bounded `ConnectionPool`; DB outages at runtime only log warnings, and the pool reconnects when Postgres returns.
 - In-memory conversation history is lost on restart (kept per-process only); ChromaDB persists exchanges across restarts, but RAG is enabled by default while a chat is empty.
 - The embedding model is English-focused (`bge-small-en`) but the content is largely German — quality limitation, acceptable for now.
-- Webhook mode needs a public HTTPS endpoint. Compose Caddy publishes TCP 443 in the `webhook` profile and reaches the bot privately. Use `WEBHOOK_URL` and a separate `WEBHOOK_SECRET`. Keep the old poller stopped during cutover.
+- Webhook mode needs a public HTTPS endpoint. The Lenovo uses ngrok with the loopback-only overlay; pass both Compose files when recreating the bot. For direct hosting on a reachable network, the optional Caddy service publishes TCP 443. Use `WEBHOOK_URL` and a separate `WEBHOOK_SECRET`; keep the old poller stopped during cutover.
 - Proactive messages use a single `chat_id.txt` (personal-scale feature, one chat at a time).
 - Chroma exchanges are shared personal-scale memory (no `chat_id` metadata/filter). Reply history and retained reviews are per chat; this does not make the vector store multi-user-isolated. The topic prompt reads up to five recent sent questions and their reply status from Postgres, with in-memory context as fallback. They are not standalone Chroma entries. The 48h proactive window does not change ordinary semantic retrieval of older exchanges.
 - Windows dev shell is PowerShell (`run_bot.cmd` double-click); `run_bot.sh` is for the Linux Mint laptop.
@@ -127,6 +128,6 @@ Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PRO
 2. **Analytics capture (Phase 2A)** — DONE: `schema.sql`, `db.py` `AnalyticsStore`, reviewer `category`, per-call token usage, `DATA_DIR`, `db` compose service, verified.
 3. **Dockerize bot (Phase 2B)** — DONE: stack builds/runs, and bot data survives recreation.
 4. **Home-server deployment (Phase 3)** — DONE: configuration and data migrated, with polling and reboot recovery verified. Recurring off-host backups are deferred.
-5. **Home-server webhook + HTTPS (Phase 4)** — test public HTTPS with Caddy, then set `BOT_MODE=webhook` and verify registration and live delivery. Use an outbound tunnel if the inbound test fails. Portfolio hosting is separate.
+5. **Home-server webhook + HTTPS (Phase 4)** — ngrok reached the Lenovo from mobile data. Deploy with the ngrok overlay, verify Telegram delivery, and configure the tunnel to start on boot. Caddy remains available for networks that accept inbound HTTPS. Portfolio hosting is separate.
 6. **Streamlit dashboard (Phase 5)** — read-only Postgres views: activity/streak, session length, topic spread, errors by severity/category, nudge effectiveness.
 7. **Polish (Phase 6)** — optional Docker healthcheck, `/stop` quiet mode, Chroma → pgvector consolidation, or VPS hosting as an alternative.

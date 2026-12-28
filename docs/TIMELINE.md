@@ -49,9 +49,9 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
   [local migration runbook](MIGRATION_LOCAL.md) records setup through cutover.
 - **Conversation-based scheduling is implemented and tested locally.** The
   Lenovo still needs the scheduler update and a delivery check.
-- **Phase 4 is implemented locally:** direct Caddy hosting and authenticated
-  Telegram webhooks. The router has a public IPv4; hostname, external HTTPS
-  test, and live cutover are pending.
+- **Phase 4 is in cutover:** inbound HTTPS with Caddy timed out. An outbound
+  ngrok tunnel reached a Lenovo test page from mobile data; live Telegram
+  delivery and reboot verification are pending.
 - **Dashboard has NOT started.** Capture is live, so history accumulates now.
 - **Fresh phone/reviewer capture checks remain** — see §9 "Outstanding verification".
 
@@ -340,17 +340,19 @@ input bounds, and fallback. Live Lenovo verification remains pending.
 
 ### Phase 4 — Public HTTPS + Telegram webhooks on the home server
 
-The router's public WAN IPv4 matched the external IPv4, so direct Caddy
-hosting is the first choice. Point a public hostname at the home connection
-(use dynamic DNS if needed), forward TCP 443, and test from outside the LAN
-before turning on the bot. An outbound tunnel remains the fallback if inbound
-HTTPS fails.
+The router's public WAN IPv4 matched the external IPv4, and DuckDNS resolved
+correctly. Caddy worked on the LAN, but Let's Encrypt and a phone on mobile
+data could not connect to TCP 443 even after the forward was configured.
+An ngrok dummy-page tunnel succeeded from mobile data. The optional
+`docker-compose.ngrok.yml` overlay binds the bot only to the Lenovo's
+loopback address (`127.0.0.1:8443`) so the host-installed agent can reach it.
+Live Telegram delivery and ngrok startup after a reboot remain pending.
 
 The Compose `webhook` profile adds Caddy, which proxies only
 `POST /telegram/webhook` to the bot's private port. The bot installs the PTB
 `webhooks` extra and checks a separate `WEBHOOK_SECRET`. The bot now logs
 only to the console, with `httpx` at WARNING; Docker limits bot and Caddy
-logs to three 10 MB files each. See the [migration runbook](MIGRATION_LOCAL.md#switching-the-lenovo-to-webhooks-with-caddy)
+logs to three 10 MB files each. See the [migration runbook](MIGRATION_LOCAL.md#switching-the-lenovo-to-webhooks-with-ngrok)
 for the live cutover and Telegram verification.
 
 ### Phase 5 — Streamlit dashboard

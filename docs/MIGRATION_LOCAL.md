@@ -328,9 +328,10 @@ volume reset or data restore is needed. Keep the Windows bot stopped.
 
 ### Switching the Lenovo to webhooks with Caddy
 
-The Lenovo's router reported a public WAN IPv4 matching the address seen
-from the internet. This makes direct hosting viable once inbound HTTPS is
-verified. Keep the bot stopped until that test succeeds.
+Use this route on a network that permits inbound HTTPS. On the Lenovo's
+current network, Caddy was reachable from the LAN, but TCP 443 timed out
+from outside even after forwarding the port. Follow the [ngrok setup](#switching-the-lenovo-to-webhooks-with-ngrok)
+for that deployment.
 
 1. Choose a public hostname (a free dynamic DNS hostname is fine). Point its
    `A` record at the home public IPv4 and configure the provider's updater if
@@ -362,30 +363,83 @@ verified. Keep the bot stopped until that test succeeds.
    sudo docker compose logs --tail=80 bot
    ```
 
-   To read Telegram's registration without exposing the bot token on the
-   command line:
+Proceed to [webhook verification](#verifying-the-webhook).
+
+### Switching the Lenovo to webhooks with ngrok
+
+Use the [ngrok Linux installation instructions](https://ngrok.com/download/linux)
+and save your ngrok authtoken under your regular Lenovo account. `ngrok diagnose`
+checks connectivity without opening a public endpoint. A temporary tunnel to a
+dummy page on the Lenovo was verified over mobile data. Keep the public TCP 443
+forward disabled and Caddy stopped (`sudo docker compose stop caddy`).
+
+1. In one Lenovo SSH terminal, run:
 
    ```bash
-   sudo docker compose exec -T bot python - <<'PY'
-   import asyncio
-   import os
-   from telegram import Bot
-
-   async def main():
-       async with Bot(os.environ["TELEGRAM_TOKEN"]) as bot:
-           info = await bot.get_webhook_info()
-           print("URL:", info.url)
-           print("Pending updates:", info.pending_update_count)
-           print("Last delivery error:", info.last_error_message)
-
-   asyncio.run(main())
-   PY
+   ngrok http http://127.0.0.1:8443 --inspect=false
    ```
 
-   Confirm the URL ends in `/telegram/webhook`. Send a Telegram message,
-   check `/next` and `/end`, then restart the bot and confirm replies and the
-   pending schedule recover. Check waking-hours delivery and the summary
-   cache separately when the next eligible check-in runs.
+   The `Forwarding` line shows the public `https://` address on the left and
+   the Lenovo-only destination on the right. `--inspect=false` disables the
+   agent's request inspection. Leave this terminal running during the test.
+2. In a second terminal connected to the same Lenovo, pull the changes from
+   GitHub and open the server's `.env` from the project directory. Set
+   `BOT_MODE=webhook` and `WEBHOOK_URL` to the ngrok HTTPS address **without**
+   `/telegram/webhook` at the end. Generate a separate value for `WEBHOOK_SECRET`:
+
+   ```bash
+   python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+   ```
+
+   Copy the generated value into `.env` and keep it private. Do not use the
+   ngrok authtoken or the Telegram bot token for this setting.
+3. In the same terminal, start the bot:
+
+   ```bash
+   sudo docker compose -f docker-compose.yml -f docker-compose.ngrok.yml up -d --build bot
+   sudo docker compose ps bot
+   sudo docker compose logs --tail=80 bot
+   ```
+
+   The first file defines the normal stack. The second forces webhook mode
+   and adds `127.0.0.1:8443`, a port which only programs on the Lenovo can
+   reach. The same Compose project keeps the existing data volumes. Look
+   for `127.0.0.1:8443->8443/tcp` in `ps` with the default webhook port,
+   and `Starting bot in webhook mode` in the logs. Use **both** `-f` options
+   whenever you rebuild or recreate the bot for this deployment; `ps`, `logs`,
+   `exec`, and `restart` can use the normal Compose file.
+
+Proceed to [webhook verification](#verifying-the-webhook). Leave ngrok in the
+foreground until the Telegram test passes, then configure it as an
+[ngrok service](https://ngrok.com/docs/gateway/agent/service/) and verify both
+the tunnel and bot after a reboot.
+
+### Verifying the webhook
+
+Read Telegram's registration from inside the container without putting the
+bot token on the command line:
+
+```bash
+sudo docker compose exec -T bot python - <<'PY'
+import asyncio
+import os
+from telegram import Bot
+
+async def main():
+    async with Bot(os.environ["TELEGRAM_TOKEN"]) as bot:
+        info = await bot.get_webhook_info()
+        print("URL:", info.url)
+        print("Pending updates:", info.pending_update_count)
+        print("Last delivery error:", info.last_error_message)
+
+asyncio.run(main())
+PY
+```
+
+Confirm the URL uses the expected hostname and ends in `/telegram/webhook`.
+Send a Telegram message, check `/next` and `/end`, then restart the bot and
+confirm replies and the pending schedule recover. Check waking-hours delivery
+and the summary cache separately when the next eligible check-in runs.
 
 The bot now logs to the console. Docker keeps up to three 10 MB log files
 per bot or Caddy container. After the cutover succeeds, remove the old log
@@ -407,7 +461,8 @@ Review the output for any other secrets or private chat text before sharing.
   Update `LLM_API_KEY` in the server's `.env`, then run
   `sudo docker compose up -d --no-deps --force-recreate bot`. A plain
   `restart` doesn't reload the environment file; recreation keeps the data
-  volumes. Send another message to verify.
+   volumes. When using ngrok, include `-f docker-compose.yml -f docker-compose.ngrok.yml`
+   before `up` to preserve the loopback binding. Send another message to verify.
 - **Polling conflict:** check that the old bot and any local Python launcher
   are stopped before retrying.
 - **No proactive send:** check `/next` or `Next proactive check-in` in the logs.
