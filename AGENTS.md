@@ -23,7 +23,7 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 - LLM clients (`llm_client.py`): `GroqClient` (default) and `OpenAIClient`, behind a common `LLMClient` interface, selected by `LLM_PROVIDER`.
 - Config via pydantic-settings from `.env` (`config.py`).
 - Scheduler (`scheduler.py`): one pending job for the chat registered with `/start`. After a successful reply or proactive send it waits for `SESSION_GAP_MINUTES` (30 by default), then spends a random 60–240 minutes inside waking hours, carrying any remaining delay into the next window. Incoming text cancels before reply generation; `/end` skips the idle period; `/next` and logs report the scheduled local time. Postgres keeps `proactive_schedule.next_run_at` separate from delivery history. Startup restores a future plan or schedules a fresh wait, with no immediate send.
-- Webhook + polling modes both wired (`BOT_MODE`), webhook path uses the bot token as a secret.
+- Webhook + polling modes both wired (`BOT_MODE`). Webhooks use `/telegram/webhook` and a separate `WEBHOOK_SECRET` checked by python-telegram-bot.
 - Phase 1 tidy-up (done): `get_recent_exchanges()` ordering fixed (fetch all → sort by timestamp → slice); `TIMEZONE` setting added (default `Europe/Berlin`, scheduler uses `ZoneInfo` + testable `is_waking_hours()`); `main.py` deleted; `run_bot.sh` fixed (`.venv`, strict mode, `exec`); `run_bot.ps1` + `run_bot.cmd` (double-click launcher for Windows) added; `requirements.txt` pinned; local `.venv` rebuilt; clean boot + scheduler firing verified in polling mode.
 - Reply/reviewer fixes (2026-12-08): converser prompted for short plain-text Telegram replies (no Markdown/tables); reviewer scopes errors to the newest message. `_parse_json_object()` accepts raw/fenced JSON or a JSON object surrounded by prose; empty/invalid reviewer output logs a warning. Parsed reviews are normalized before forwarding to the converser. Live error capture verified: exchange #3 saved `meinem Freunden` → `meinen Freunden` as a minor case error. Owner confirmed improved layout, although the model still sometimes emits Markdown markers.
 - Follow-up explanation grounding (2026-12-08): latest usable correction and source sentence retained per chat in `_latest_reviews`. Clean/invalid follow-up reviews preserve it; new corrections replace it; `/start`, `/bye`, and process restart clear it. Converser receives it as historical reference only when no current error review exists, and is instructed to explain actual changes using the stored explanations. Mocked isolation/reset/no-duplicate-capture checks passed; one live English explanation was correct. Fresh phone follow-up verification pending.
@@ -34,7 +34,7 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 
 ### Not done / planned (see roadmap at bottom)
 - Phase 2A (analytics capture) is **done and verified**: schema, `AnalyticsStore`, reviewer `category`, token usage (`llm_calls`), session gap heuristic, proactive reply linking, `DATA_DIR` refactor, and the `db` compose service. Verified with synthetic data, a real Groq round-trip, DB-down degradation, and pool recovery.
-- Home-server webhooks (Phase 4) are **planned**. Choose direct Caddy hosting or an outbound tunnel based on ISP/router reachability. A VPS is an optional future hosting alternative.
+- Home-server webhooks (Phase 4): direct Caddy setup is implemented, with the public HTTPS test and Lenovo cutover pending. The router's WAN IPv4 is public and matches the public address; an outbound tunnel remains the fallback if inbound HTTPS fails.
 - The new scheduler is verified locally with clock/messaging checks and a disposable Postgres schema upgrade. Deploy and verify `/end`, `/next`, waking-hours delivery, and restart recovery on the Lenovo.
 - Analytics dashboard (Streamlit) is **not** implemented yet. Postgres now accumulates history from day one.
 - No tests, no lint/typecheck config in the repo yet.
@@ -50,12 +50,13 @@ Origin/purpose: built for the Gemma4 hackathon; also a vehicle to learn LLMs, RA
 | `app/memory_store.py` | `MemoryStore`: ChromaDB collection + embedding; `add_exchange`, `search_similar`, `get_recent_exchanges`, `count`. |
 | `app/db.py` | `AnalyticsStore`: Postgres pool; sessions, exchanges + errors + `llm_calls`, proactive delivery/reply linking, scoped topic context. |
 | `app/schema.sql` | Idempotent schema setup, including `sessions.ended_at`, `proactive_schedule`, and `session_summaries`, applied at `AnalyticsStore` startup. |
-| `app/paths.py` | `DATA_DIR` + `data_path()` helper; all mutable files (`chroma_data/`, `chat_id.txt`, `bot.log`) resolve through it. |
+| `app/paths.py` | `DATA_DIR` + `data_path()` helper; persistent app files such as `chroma_data/` and `chat_id.txt` resolve through it. |
 | `app/prompts.py` | `REVIEWER_SYSTEM` (now includes error `category`), `CONVERSER_SYSTEM`, `TOPIC_GENERATOR` + prompt builders. |
 | `app/config.py` | `Settings` (pydantic-settings), reads `.env`, ignores extra keys shared with Compose. |
 | `Dockerfile` | Builds the bot image: `python:3.10-slim` + `libgomp1`, installs `requirements.txt` in a cached layer, copies `app/`, runs `python -m app.bot`; sets `FASTEMBED_CACHE_PATH=/data/fastembed_cache`. |
 | `.dockerignore` | Keeps secrets, local data, `.venv`, `.git`, and docs out of the image build context. |
-| `docker-compose.yml` | `db` (Postgres 16, named volume, healthcheck) + `bot` (builds from `Dockerfile`, waits for healthy DB, `env_file: .env`, overrides `DATABASE_URL`→`db`, `DATA_DIR=/data`, `TZ=Europe/Berlin`; `bot_data` volume). |
+| `docker-compose.yml` | `db` and `bot` with persistent data volumes, plus optional `caddy` in the `webhook` profile. Only Caddy publishes a public port; Docker caps bot and Caddy logs. |
+| `Caddyfile` | Terminates public HTTPS and proxies only `POST /telegram/webhook` to the bot over the Compose network. |
 | `run_bot.sh` | Linux launcher (`exec .venv/bin/python -m app.bot`). Fails fast with a clear error if `.venv` is missing. |
 | `run_bot.ps1` | Windows launcher (same idea, via `.venv\Scripts\python.exe -m app.bot`). |
 | `run_bot.cmd` | Double-clickable trampoline for Windows: calls `run_bot.ps1` with `-ExecutionPolicy Bypass`, pauses on failure so the window doesn't vanish. |
@@ -83,7 +84,7 @@ Environment: Windows dev machine + a Linux Mint laptop, **Python 3.10** (so the 
 
 ## Config (`config.py` / `.env`)
 
-Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PROVIDER` (groq/openai), `LLM_MODEL` (default `openai/gpt-oss-20b`), `LLM_API_KEY`, `LLM_BASE_URL`, `GERMAN_LEVEL` (A1-A2), `TIMEZONE` (default `Europe/Berlin`), `DATA_DIR` (default `.`), `DATABASE_URL` (optional; unset = analytics off), `SESSION_GAP_MINUTES` (default 30), `POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB` (Compose only), `RAG_*`, `EMBEDDING_MODEL`, `SCHEDULE_START_HOUR`/`SCHEDULE_END_HOUR`/`SCHEDULE_MIN/MAX_INTERVAL_MINUTES`, `BOT_MODE` (polling/webhook), `WEBHOOK_URL`/`WEBHOOK_PORT`, `REVIEWER_*`/`CONVERSER_TEMPERATURE`.
+Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PROVIDER` (groq/openai), `LLM_MODEL` (default `openai/gpt-oss-20b`), `LLM_API_KEY`, `LLM_BASE_URL`, `GERMAN_LEVEL` (A1-A2), `TIMEZONE` (default `Europe/Berlin`), `DATA_DIR` (default `.`), `DATABASE_URL` (optional; unset = analytics off), `SESSION_GAP_MINUTES` (default 30), `POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB` (Compose only), `RAG_*`, `EMBEDDING_MODEL`, `SCHEDULE_START_HOUR`/`SCHEDULE_END_HOUR`/`SCHEDULE_MIN/MAX_INTERVAL_MINUTES`, `BOT_MODE` (polling/webhook), `WEBHOOK_URL`/`WEBHOOK_PORT`/`WEBHOOK_SECRET`, `REVIEWER_*`/`CONVERSER_TEMPERATURE`.
 
 ## Conventions
 
@@ -98,7 +99,7 @@ Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PRO
 
 - The scheduler's waking-hours check uses `ZoneInfo(settings.timezone)` (default `Europe/Berlin`). When deploying, make sure `TIMEZONE` matches the owner's wall clock — log timestamps themselves are still server-local.
 - `SESSION_GAP_MINUTES` controls both proactive idle time and the analytics session gap (default 30). On an older deployment the owner must change an explicit `15` in `.env` and recreate the bot; existing history is retained. The next run is memory-only when analytics is off.
-- httpx logs full Telegram API URLs **including the bot token** into `bot.log` at INFO level. `bot.log` is gitignored, but never paste log excerpts publicly without redacting the token.
+- The bot writes console logs with `httpx` at WARNING. Docker caps the bot and Caddy logs at three 10 MB files each. Legacy `bot.log` and older logs can contain the Telegram token; redact it before sharing excerpts.
 - `GroqClient` uses OpenAI's newer **`responses` API** (`input=` / `instructions=` kwargs), not `chat.completions`. Only `OpenAIClient` uses `chat.completions`. Don't "fix" one to look like the other unless intentional.
 - `llama-3.1-8b-instant` has already been **retired** by Groq; default is now `openai/gpt-oss-20b`. Groq rotates its catalog — if a model 404s, list models with `client.models.list()` and update `LLM_MODEL`.
 - `.env` is shared with Compose, so it contains `POSTGRES_*` keys that are not app settings. `Settings` uses `extra="ignore"`; removing that makes startup fail with `extra_forbidden`.
@@ -107,7 +108,7 @@ Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PRO
 - `AnalyticsStore` uses binary psycopg wheels + a bounded `ConnectionPool`; DB outages at runtime only log warnings, and the pool reconnects when Postgres returns.
 - In-memory conversation history is lost on restart (kept per-process only); ChromaDB persists exchanges across restarts, but RAG is enabled by default while a chat is empty.
 - The embedding model is English-focused (`bge-small-en`) but the content is largely German — quality limitation, acceptable for now.
-- Webhook mode needs a public HTTPS endpoint. The current Compose stack handles polling and does not publish the bot port; the future reverse proxy or tunnel should reach it privately. Keep the token-based webhook URL out of shared output. Run only one poller per bot token during migration.
+- Webhook mode needs a public HTTPS endpoint. Compose Caddy publishes TCP 443 in the `webhook` profile and reaches the bot privately. Use `WEBHOOK_URL` and a separate `WEBHOOK_SECRET`. Keep the old poller stopped during cutover.
 - Proactive messages use a single `chat_id.txt` (personal-scale feature, one chat at a time).
 - Chroma exchanges are shared personal-scale memory (no `chat_id` metadata/filter). Reply history and retained reviews are per chat; this does not make the vector store multi-user-isolated. The topic prompt reads up to five recent sent questions and their reply status from Postgres, with in-memory context as fallback. They are not standalone Chroma entries. The 48h proactive window does not change ordinary semantic retrieval of older exchanges.
 - Windows dev shell is PowerShell (`run_bot.cmd` double-click); `run_bot.sh` is for the Linux Mint laptop.
@@ -125,7 +126,7 @@ Key vars (full list in `.env.example` / `config.py`): `TELEGRAM_TOKEN`, `LLM_PRO
 1. **Verify locally & tidy** — DONE: scheduler firing and proactive phone delivery verified; `get_recent_exchanges()` ordering fixed; `main.py` deleted; `run_bot.sh` fixed + `run_bot.ps1`/`.cmd` added; `requirements.txt` pinned.
 2. **Analytics capture (Phase 2A)** — DONE: `schema.sql`, `db.py` `AnalyticsStore`, reviewer `category`, per-call token usage, `DATA_DIR`, `db` compose service, verified.
 3. **Dockerize bot (Phase 2B)** — DONE: stack builds/runs, and bot data survives recreation.
-4. **Home-server deployment (Phase 3)** — DONE: configuration and data migrated, with polling and reboot recovery verified. Keep the migration runbook current and arrange recurring off-host backups.
-5. **Home-server webhook + HTTPS (Phase 4)** — choose a public HTTPS route (direct Caddy or outbound tunnel), set `BOT_MODE=webhook` and `WEBHOOK_URL`, and verify delivery via `getWebhookInfo` and Telegram. Portfolio hosting can follow separately.
+4. **Home-server deployment (Phase 3)** — DONE: configuration and data migrated, with polling and reboot recovery verified. Recurring off-host backups are deferred.
+5. **Home-server webhook + HTTPS (Phase 4)** — test public HTTPS with Caddy, then set `BOT_MODE=webhook` and verify registration and live delivery. Use an outbound tunnel if the inbound test fails. Portfolio hosting is separate.
 6. **Streamlit dashboard (Phase 5)** — read-only Postgres views: activity/streak, session length, topic spread, errors by severity/category, nudge effectiveness.
 7. **Polish (Phase 6)** — optional Docker healthcheck, `/stop` quiet mode, Chroma → pgvector consolidation, or VPS hosting as an alternative.

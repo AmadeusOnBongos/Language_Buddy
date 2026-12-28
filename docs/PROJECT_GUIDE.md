@@ -160,7 +160,7 @@ Language_Buddy/
              app/memory_store.py ──► ChromaDB (DATA_DIR/chroma_data) + FastEmbed
 
    app/config.py (reads .env) ──► `settings` ──► used by nearly every module
-   app/paths.py ──► DATA_DIR-relative paths (chroma_data/, chat_id.txt, bot.log)
+   app/paths.py ──► DATA_DIR-relative paths (chroma_data/, chat_id.txt)
    app/scheduler.py ──► job queue → generate_topic(chat_id) → Telegram + chat history + proactive_messages
 ```
 
@@ -380,7 +380,7 @@ These three are **data → reader → helper**:
   It is the only module that reads `.env`; everyone else imports `settings`.
 - **`app/paths.py`** — a tiny **helper on top of `settings`**: turns
   `settings.data_dir` into a `Path`, creates the directory if missing, and returns
-  file locations with `data_path("bot.log")`. It centralizes "where do mutable
+   file locations with `data_path("chat_id.txt")`. It centralizes "where do mutable
   files live" and honors `DATA_DIR` (important for Docker volumes).
 
 #### How pydantic `Settings` actually works (the "why redefine it?" question)
@@ -428,7 +428,6 @@ all mutable files:
 
 - `chroma_data/` (vector memory)
 - `chat_id.txt` (scheduler target chat)
-- `bot.log` (logs)
 
 Because these are cwd-relative, running `python -m app.bot` from the project
 root keeps them at the root. In Docker, you'll set `DATA_DIR` to a mounted volume
@@ -644,10 +643,10 @@ If Postgres goes down and returns, the pool reconnects.
 Set by `BOT_MODE`:
 - **Polling** (default locally): the bot repeatedly asks Telegram "any new
   messages?" (`getUpdates`). Simple; no public URL needed.
-- **Webhook** (planned for the home server): Telegram **posts** updates to a
-  public HTTPS endpoint. That endpoint can route to a home computer through
-  Caddy or an outbound tunnel. The current bot uses its token as the URL path,
-  so treat the full webhook URL as a secret. See §9.6.
+- **Webhook:** Telegram starts the connection and **posts** updates to a
+  public HTTPS endpoint. Caddy or an outbound tunnel can route that request
+  to the Lenovo. A separate `WEBHOOK_SECRET` verifies Telegram's request
+  header; the bot token stays out of the webhook URL. See §9.6.
 
 ### 5.14 Scheduler, job queue, timezone
 
@@ -707,7 +706,7 @@ real queries filter/sort on other columns (`chat_id`, `created_at`, `category`,
   their exchange is deleted; `ON DELETE SET NULL` (sessions, proactive) keeps the
   child but clears the link.
 
-### 5.17 Reverse proxy, HTTPS, Caddy (planned, Phase 4)
+### 5.17 Reverse proxy, HTTPS, Caddy (Phase 4)
 
 A **reverse proxy** sits in front of your app, terminating public HTTPS and
 forwarding to your private service. With direct hosting this would be
@@ -928,7 +927,7 @@ use `sudo`; no Docker group membership change was required.
       on the Docker network), `DATA_DIR=/data`, `TZ=Europe/Berlin`. Compose's
       `environment:` entries override values from the service's `env_file`.
    - `volumes: bot_data:/data` — one volume holding `chroma_data/`,
-     `chat_id.txt`, `bot.log`, and `fastembed_cache/`, so memory/data survive
+      `chat_id.txt` and `fastembed_cache/`, so memory/data survive
      container recreation.
    - `postgres_data` holds Postgres separately. The `db` service's published
      port is bound to `127.0.0.1:5432` on the host; the bot reaches `db` over
@@ -971,7 +970,7 @@ chat state, and sends a welcome message. It needs a running bot and does not
 erase Chroma or Postgres. `/bye` resets the short-term state and says goodbye;
 it does not disable proactive sends.
 
-### 9.6 Domain, public HTTPS, and webhooks (planned)
+### 9.6 Domain, public HTTPS, and webhooks
 
 The domain registration is independent of where the app runs. A future
 portfolio can use `example.com` and the bot `bot.example.com`. You can buy one
@@ -980,16 +979,15 @@ No domain or inbound ports are needed for polling.
 
 | Route | How Telegram reaches the home server | What to check |
 | --- | --- | --- |
-| Direct hosting with Caddy | Public DNS → home router → Caddy → private bot port | Public IP and router access, port forwarding for 80/443 when using IPv4, dynamic DNS if the public IP changes. CGNAT or DS-Lite can prevent inbound IPv4; check IPv6 reachability separately. |
-| Outbound tunnel | Public HTTPS hostname → tunnel provider → connector on the home network → bot | A stable custom hostname and DNS supported by the provider. The connector opens the connection; no inbound router forwarding is needed. |
+| Direct hosting with Caddy | Public DNS → home router → Caddy → private bot port | Public IPv4, a TCP 443 forward, and a public hostname. A free dynamic DNS hostname is public; dynamic DNS updates its address but can't make a blocked port reachable. |
+| Outbound tunnel | Public HTTPS hostname → tunnel provider → connector on the home network → bot | A stable hostname supplied by the provider or configured on a domain you own. The connector opens the connection; no inbound router forwarding is needed. |
 
-After the public route is ready, keep the Postgres and internal bot ports
-private, set `BOT_MODE=webhook` and `WEBHOOK_URL` to the public HTTPS base URL.
-`app/bot.py` appends the token-based path and registers it when the bot
-starts. Check `getWebhookInfo` without sharing the full URL; send a real
-Telegram message and verify delivery after restart. The current Compose file
-has neither Caddy nor a tunnel configured. A VPS remains an alternative if
-the owner later wants to move hosting away from home.
+The Compose `webhook` profile adds Caddy and persists its certificate data.
+Caddy forwards just `POST /telegram/webhook`; everything else gets 404.
+The bot and Postgres stay off public ports. The bot uses python-telegram-bot's
+`webhooks` extra to receive updates and validate the separate webhook secret.
+The Lenovo has a public WAN IPv4, but external HTTPS and the live Telegram
+cutover still need verification. See [the runbook](MIGRATION_LOCAL.md#switching-the-lenovo-to-webhooks-with-caddy).
 
 ---
 
@@ -999,7 +997,7 @@ the owner later wants to move hosting away from home.
 | --- | --- | --- |
 | Deploy target | Lenovo home server + Ubuntu + Docker | Reuse existing hardware; Compose stays portable |
 | Telegram mode | Polling for migration checks, then webhook | Verify the home stack first, then learn public HTTPS deployment |
-| Public HTTPS | Direct Caddy hosting or outbound tunnel (undecided) | Depends on public reachability and router access |
+| Public HTTPS | Direct Caddy hosting first, outbound tunnel as fallback | Router WAN IPv4 is public; verify the inbound path from outside the LAN |
 | Timezone | `Europe/Berlin` | Owner's wall clock; set `TZ` in container |
 | Analytics DB | Postgres | Learning goal; opens `pgvector` path |
 | Capture timing | Now, dashboard later | Accumulate history from day one |
@@ -1026,8 +1024,10 @@ the owner later wants to move hosting away from home.
   `openai/gpt-oss-20b`. If a model 404s, list models and update `LLM_MODEL`.
 - **Token-normalization differences**: Groq Responses (`input/output_tokens`) vs
   OpenAI Chat Completions (`prompt/completion_tokens`).
-- **Logs can leak the bot token**: `httpx` logs full Telegram URLs in `bot.log`
-  (gitignored). Never paste log excerpts publicly without redacting.
+- **Console logs:** `docker compose logs --tail=100 bot` reads Docker's
+  rotating logs. Bot and Caddy each keep up to three 10 MB files. The app
+  suppresses routine `httpx` access logs; legacy `bot.log` and older Docker
+  logs can contain Telegram URLs with the bot token.
 - **Windows symlink warnings** from Hugging Face/FastEmbed cache are harmless.
 - **Docker not always running** locally: with `DATABASE_URL` set, startup fails
   fast until `docker compose up -d db` succeeds.
@@ -1111,10 +1111,10 @@ These are intentionally not explained in depth yet because they aren't built or
 finalized. When implemented, add a detailed section (what it is, tools, how it
 works) and update this list:
 
-- **Public HTTPS / webhook registration** (Phase 4) — chosen public route,
-  certificates, `getWebhookInfo`.
-- **Recurring off-host backups** — the one-time transfer and restore are
-  documented in [MIGRATION_LOCAL](MIGRATION_LOCAL.md).
+- **Live HTTPS / webhook cutover** (Phase 4) — external verification and
+  Telegram registration remain pending.
+- **Recurring off-host backups** — deferred, low priority. The one-time
+  transfer and restore are documented in [MIGRATION_LOCAL](MIGRATION_LOCAL.md).
 - **Portfolio hosting and optional VPS provisioning** — separate future work.
 - **Streamlit analytics dashboard** (Phase 5) — SQL views for streaks, error
   rates, nudge effectiveness.

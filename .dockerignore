@@ -20,5 +20,6 @@ run_bot.sh
 run_bot.ps1
 run_bot.cmd
 docker-compose.yml
+Caddyfile
 Dockerfile
 .dockerignore

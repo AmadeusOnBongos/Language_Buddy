@@ -323,8 +323,73 @@ its data first: the two stores don't sync back to the old host.
 
 After pulling the new code, set `SESSION_GAP_MINUTES=30` in `.env` if the old
 value is still present, then run `sudo docker compose up -d --build bot`.
-Startup adds `sessions.ended_at` and `proactive_schedule` if missing. No
+Startup adds `sessions.ended_at`, `proactive_schedule`, and `session_summaries` if missing. No
 volume reset or data restore is needed. Keep the Windows bot stopped.
+
+### Switching the Lenovo to webhooks with Caddy
+
+The Lenovo's router reported a public WAN IPv4 matching the address seen
+from the internet. This makes direct hosting viable once inbound HTTPS is
+verified. Keep the bot stopped until that test succeeds.
+
+1. Choose a public hostname (a free dynamic DNS hostname is fine). Point its
+   `A` record at the home public IPv4 and configure the provider's updater if
+   the IP can change. Reserve the Lenovo's LAN IP in the router. Forward
+   **TCP 443** to TCP 443 on the Lenovo, and allow it in the server firewall
+   if one is active. The supplied Caddyfile uses HTTPS on 443 with no HTTP
+   redirect listener; do not forward the bot's internal 8443 or Postgres 5432.
+2. Pull the webhook changes on the Lenovo. In the server's `.env`, set
+   `WEBHOOK_URL=https://YOUR_HOSTNAME` and `WEBHOOK_SECRET` to a new random
+   value (generate one locally with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`).
+   Leave `WEBHOOK_PORT` at its default unless you need a different private port.
+   Start **only** Caddy from the project directory:
+
+   ```bash
+   sudo docker compose up -d caddy
+   sudo docker compose logs --tail=80 caddy
+   ```
+
+3. Open `https://YOUR_HOSTNAME` from a phone on mobile data with Wi‑Fi off.
+   A trusted HTTPS connection showing Caddy's `Not found` response confirms
+   the inbound route. Only `POST /telegram/webhook` goes to the bot; the root
+   URL serves no app content. If the route cannot be made reachable, switch
+   to an outbound tunnel rather than starting the bot against an unverified URL.
+4. Set `BOT_MODE=webhook` in the server's `.env` and rebuild. This keeps the
+   existing Postgres and bot volumes intact:
+
+   ```bash
+   sudo docker compose --profile webhook up -d --build
+   sudo docker compose logs --tail=80 bot
+   ```
+
+   To read Telegram's registration without exposing the bot token on the
+   command line:
+
+   ```bash
+   sudo docker compose exec -T bot python - <<'PY'
+   import asyncio
+   import os
+   from telegram import Bot
+
+   async def main():
+       async with Bot(os.environ["TELEGRAM_TOKEN"]) as bot:
+           info = await bot.get_webhook_info()
+           print("URL:", info.url)
+           print("Pending updates:", info.pending_update_count)
+           print("Last delivery error:", info.last_error_message)
+
+   asyncio.run(main())
+   PY
+   ```
+
+   Confirm the URL ends in `/telegram/webhook`. Send a Telegram message,
+   check `/next` and `/end`, then restart the bot and confirm replies and the
+   pending schedule recover. Check waking-hours delivery and the summary
+   cache separately when the next eligible check-in runs.
+
+The bot now logs to the console. Docker keeps up to three 10 MB log files
+per bot or Caddy container. After the cutover succeeds, remove the old log
+if it exists with `sudo docker compose exec bot rm -f /data/bot.log`.
 
 ### Troubleshooting
 

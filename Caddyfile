@@ -1,0 +1,16 @@
+{
+	auto_https disable_redirects
+}
+
+{$WEBHOOK_URL} {
+	@telegram {
+		method POST
+		path /telegram/webhook
+	}
+	handle @telegram {
+		reverse_proxy bot:{$WEBHOOK_PORT}
+	}
+	handle {
+		respond "Not found" 404
+	}
+}

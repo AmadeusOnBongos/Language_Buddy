@@ -9,18 +9,16 @@ from app.conversation import ConversationManager
 from app.db import AnalyticsStore
 from app.llm_client import get_llm_client
 from app.memory_store import MemoryStore
-from app.paths import data_path
 from app.scheduler import ProactiveScheduler, load_chat_id, save_chat_id
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
-    handlers=[
-        logging.FileHandler(data_path("bot.log")),
-        logging.StreamHandler(),
-    ],
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
+
+WEBHOOK_PATH = "telegram/webhook"
 
 conversation_manager: ConversationManager | None = None
 
@@ -136,8 +134,10 @@ def main():
             app.run_webhook(
                 listen="0.0.0.0",
                 port=settings.webhook_port,
-                url_path=settings.telegram_token,
-                webhook_url=f"{settings.webhook_url}/{settings.telegram_token}",
+                url_path=WEBHOOK_PATH,
+                webhook_url=f"{settings.webhook_url.rstrip('/')}/{WEBHOOK_PATH}",
+                secret_token=settings.webhook_secret,
+                allowed_updates=Update.ALL_TYPES,
             )
         else:
             app.run_polling(allowed_updates=Update.ALL_TYPES)

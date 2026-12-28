@@ -17,7 +17,7 @@ Built as an entry for the Gemma4 hackathon and as a hands-on project for learnin
 - Everything above works locally (Windows/any Python 3.10+ machine).
 - **Progress tracking is live** — analytics capture runs against a local Postgres container.
 - **Dockerization is complete** — bot + Postgres, persistent memory, conversations and proactive delivery were verified locally.
-- **Home deployment is complete in polling mode** — the Lenovo runs the bot with its migrated data and comes back after reboot. Public HTTPS and Telegram webhooks are planned next.
+- **Home deployment:** the Lenovo's migrated data and reboot recovery were verified in polling mode. The Compose stack now supports HTTPS webhooks through Caddy; live cutover is pending. See [the migration guide](docs/MIGRATION_LOCAL.md#switching-the-lenovo-to-webhooks-with-caddy).
 
 ## Getting started (run it yourself)
 

@@ -49,9 +49,9 @@ spent, topic spread, mistakes, nudge effectiveness) via a dashboard.
   [local migration runbook](MIGRATION_LOCAL.md) records setup through cutover.
 - **Conversation-based scheduling is implemented and tested locally.** The
   Lenovo still needs the scheduler update and a delivery check.
-- **Phase 4 is planned:** Telegram webhooks over public HTTPS on the home server.
-  No domain or public endpoint has been set up; direct Caddy hosting versus an
-  outbound tunnel is still open. VPS hosting is an optional future alternative.
+- **Phase 4 is implemented locally:** direct Caddy hosting and authenticated
+  Telegram webhooks. The router has a public IPv4; hostname, external HTTPS
+  test, and live cutover are pending.
 - **Dashboard has NOT started.** Capture is live, so history accumulates now.
 - **Fresh phone/reviewer capture checks remain** — see §9 "Outstanding verification".
 
@@ -308,8 +308,9 @@ and reboot recovery were confirmed.
 
 See [MIGRATION_LOCAL](MIGRATION_LOCAL.md) for all commands and
 [Project Guide §9](PROJECT_GUIDE.md#9-how-docker-is-used-to-deploy) for background.
-Recurring off-host backups and proactive delivery during the Lenovo's waking
-window are follow-up operational checks.
+Proactive delivery during the Lenovo's waking window still needs verification.
+Recurring off-host backups are deferred, low priority, and not required for
+webhook deployment. Revisit them if retaining production data becomes important.
 
 **2026-12-27 scheduler update:** Replaced the five-second startup attempt and
 30-minute off-hours checks with one conversation-based check-in. The shared
@@ -339,18 +340,18 @@ input bounds, and fallback. Live Lenovo verification remains pending.
 
 ### Phase 4 — Public HTTPS + Telegram webhooks on the home server
 
-Choose a hostname and check ISP reachability, including CGNAT/DS-Lite, and router
-access. For direct hosting, point DNS at the home connection (use dynamic DNS
-if needed), forward the required ports to Caddy, and route
-`Caddy (public HTTPS) → bot container (private 8443)`. An outbound tunnel can
-provide a stable public HTTPS hostname without inbound router forwarding.
+The router's public WAN IPv4 matched the external IPv4, so direct Caddy
+hosting is the first choice. Point a public hostname at the home connection
+(use dynamic DNS if needed), forward TCP 443, and test from outside the LAN
+before turning on the bot. An outbound tunnel remains the fallback if inbound
+HTTPS fails.
 
-Keep Postgres and the bot's internal port private. Once the public route works,
-set `BOT_MODE=webhook` and `WEBHOOK_URL` to the public HTTPS base URL. The app
-appends its current token-based path and registers it on startup. Keep that
-full URL out of shared logs. Check `getWebhookInfo`, send a Telegram test
-message, and verify delivery after restart. A future portfolio can use the
-same domain on a separate hostname; it is not required for the bot.
+The Compose `webhook` profile adds Caddy, which proxies only
+`POST /telegram/webhook` to the bot's private port. The bot installs the PTB
+`webhooks` extra and checks a separate `WEBHOOK_SECRET`. The bot now logs
+only to the console, with `httpx` at WARNING; Docker limits bot and Caddy
+logs to three 10 MB files each. See the [migration runbook](MIGRATION_LOCAL.md#switching-the-lenovo-to-webhooks-with-caddy)
+for the live cutover and Telegram verification.
 
 ### Phase 5 — Streamlit dashboard
 
@@ -437,9 +438,9 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
   `sg docker -c "docker ..."` until then.
 
 **Security / logs**
-- `httpx` logs full Telegram URLs **including the bot token** into `bot.log`
-  (gitignored). Never paste log excerpts publicly without redacting. Rotate via
-  `@BotFather /revoke` if exposed.
+- Old `bot.log` files and Docker logs can contain full Telegram URLs with the
+  bot token. Redact before sharing. The current bot logs to the console and
+  suppresses routine `httpx` request logs.
 - Never commit `.env`, `chroma_data/`, `chat_id.txt`, `bot.log`, `.venv/`.
 
 **Verification**
@@ -466,7 +467,7 @@ Domains: **Cloudflare Registrar** sells at cost (~$10/yr `.com`); budget TLDs
 - [ ] Deploy the scheduler update and verify `/end`, `/next`, the restored
       pending time after reboot, and actual proactive delivery on the Lenovo.
 - [ ] Verify public HTTPS and webhook delivery once that phase is implemented.
-- [ ] If anything misbehaves, check `bot.log` tail and reply quality.
+- [ ] If anything misbehaves, check `docker compose logs --tail=100 bot` and reply quality.
 
 ---
 

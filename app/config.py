@@ -1,4 +1,6 @@
-from typing import Optional
+import re
+from typing import Literal, Optional
+from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -9,6 +11,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     telegram_token: str
@@ -28,9 +31,10 @@ class Settings(BaseSettings):
     database_url: Optional[str] = None
     session_gap_minutes: int = Field(default=30, gt=0)
     data_dir: str = "."
-    bot_mode: str = "polling"
+    bot_mode: Literal["polling", "webhook"] = "polling"
     webhook_url: Optional[str] = None
-    webhook_port: int = 8443
+    webhook_port: int = Field(default=8443, ge=1, le=65535)
+    webhook_secret: Optional[str] = None
     reviewer_model: Optional[str] = None
     reviewer_temperature: float = 0.3
     converser_temperature: float = 0.7
@@ -41,6 +45,23 @@ class Settings(BaseSettings):
             raise ValueError("SCHEDULE_START_HOUR must be before SCHEDULE_END_HOUR")
         if self.schedule_min_interval_minutes > self.schedule_max_interval_minutes:
             raise ValueError("SCHEDULE_MIN_INTERVAL_MINUTES must not exceed the maximum")
+        return self
+
+    @model_validator(mode="after")
+    def validate_webhook(self):
+        if self.bot_mode == "webhook":
+            url = urlsplit(self.webhook_url or "")
+            if (
+                url.scheme != "https"
+                or not url.hostname
+                or url.username is not None
+                or url.path not in ("", "/")
+                or url.query
+                or url.fragment
+            ):
+                raise ValueError("WEBHOOK_URL must be a public HTTPS base URL")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", self.webhook_secret or ""):
+                raise ValueError("WEBHOOK_SECRET must be 1–256 letters, digits, underscores or hyphens")
         return self
 
 

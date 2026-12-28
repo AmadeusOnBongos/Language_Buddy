@@ -1,3 +1,9 @@
+x-bounded-logs: &bounded-logs
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   db:
     image: postgres:16-alpine
@@ -21,6 +27,7 @@ services:
   bot:
     build: .
     restart: unless-stopped
+    logging: *bounded-logs
     depends_on:
       db:
         condition: service_healthy
@@ -33,6 +40,23 @@ services:
     volumes:
       - bot_data:/data
 
+  caddy:
+    image: caddy:2-alpine
+    profiles: [webhook]
+    restart: unless-stopped
+    logging: *bounded-logs
+    environment:
+      WEBHOOK_URL: ${WEBHOOK_URL:-https://localhost}
+      WEBHOOK_PORT: ${WEBHOOK_PORT:-8443}
+    ports:
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
 volumes:
   postgres_data:
   bot_data:
+  caddy_data:
+  caddy_config:
